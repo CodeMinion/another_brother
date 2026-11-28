@@ -75,17 +75,53 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
       return;
     }
 
-    // 2. If not yet resolved in BlueZ D-Bus tree, connect each candidate MAC address
-    //    and wait for BlueZ to populate the GATT characteristic nodes.
-    for (final mac in candidateMacs) {
-      await Process.run('bluetoothctl', <String>['connect', mac]);
-      final deadline = DateTime.now().add(const Duration(seconds: 6));
-      while (DateTime.now().isBefore(deadline)) {
-        await _discoverBrotherGattPaths();
+    // 2. If not yet resolved in BlueZ D-Bus tree, refresh candidate MACs from BlueZ
+    //    (including a short LE scan if needed, because dual-mode printers like RJ-4250WB
+    //    rotate their BLE RPA or cache a BR/EDR-only public MAC that fails with
+    //    `br-connection-profile-unavailable`) and connect each candidate.
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass == 1) {
+        // Trigger a quick 3s LE scan to discover the printer's current BLE RPA
+        // and remove any stale BR/EDR-only public MAC record that failed to resolve GATT.
+        try {
+          await Process.run('bluetoothctl', const <String>[
+            '--timeout',
+            '3',
+            'scan',
+            'le',
+          ]);
+        } catch (_) {}
+      }
+
+      final activeCandidates = await _collectCandidateMacs();
+      for (final mac in activeCandidates) {
+        final connectRes = await Process.run('bluetoothctl', <String>[
+          'connect',
+          mac,
+        ]);
+        final connectOut = '${connectRes.stdout}\n${connectRes.stderr}'
+            .toLowerCase();
+
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (DateTime.now().isBefore(deadline)) {
+          await _discoverBrotherGattPaths();
+          if (_readCharPath != null && _writeCharPath != null) {
+            break;
+          }
+          // If BlueZ immediately rejected this MAC as a BR/EDR profile connection,
+          // don't wait the full 5 seconds on it—remove the stale dual-mode cache entry
+          // so the next LE scan pass discovers a clean LE device record.
+          if (connectOut.contains('br-connection-profile-unavailable')) {
+            try {
+              await Process.run('bluetoothctl', <String>['remove', mac]);
+            } catch (_) {}
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
         if (_readCharPath != null && _writeCharPath != null) {
           break;
         }
-        await Future<void>.delayed(const Duration(milliseconds: 250));
       }
       if (_readCharPath != null && _writeCharPath != null) {
         break;
@@ -104,15 +140,70 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
     _isConnected = true;
   }
 
+  /// Collects all candidate MAC addresses matching [localName] or advertising
+  /// Brother's BLE service UUID (`a76eb9e0-f3ac-4990-84cf-3a94d2426b2b`), ordered
+  /// so pure BLE random RPAs are tried before dual-mode BR/EDR public MACs.
+  Future<List<String>> _collectCandidateMacs() async {
+    final scored = <String, int>{};
+    for (int i = 0; i < candidateMacs.length; i++) {
+      scored[candidateMacs[i].toUpperCase()] = 10 - i;
+    }
+
+    try {
+      final res = await Process.run('bluetoothctl', const <String>['devices']);
+      if (res.exitCode == 0) {
+        final lines = const LineSplitter().convert(res.stdout.toString());
+        final regex = RegExp(r'^Device\s+([0-9A-Fa-f:]{17})\s+(.+)$');
+        final targetName = localName?.trim().toLowerCase();
+
+        for (final line in lines) {
+          final match = regex.firstMatch(line.trim());
+          if (match == null) continue;
+          final mac = match.group(1)!.toUpperCase();
+          final name = match.group(2)!.trim();
+          final nameMatches =
+              targetName != null &&
+              targetName.isNotEmpty &&
+              name.toLowerCase() == targetName;
+          if (!nameMatches && !scored.containsKey(mac)) continue;
+
+          int score = scored[mac] ?? 5;
+          final infoRes = await Process.run('bluetoothctl', <String>[
+            'info',
+            mac,
+          ]);
+          if (infoRes.exitCode == 0) {
+            final info = infoRes.stdout.toString().toLowerCase();
+            if (info.contains(BleGattDeviceDelegate.brotherServiceUuid)) {
+              score += 20;
+            }
+            if (info.contains('(random)') &&
+                !info.contains('00001101-0000-1000-8000-00805f9b34fb')) {
+              score += 15;
+            }
+            if (info.contains('00001101-0000-1000-8000-00805f9b34fb')) {
+              score -= 10;
+            }
+          }
+          scored[mac] = score;
+        }
+      }
+    } catch (_) {}
+
+    final sorted = scored.keys.toList()
+      ..sort((a, b) => scored[b]!.compareTo(scored[a]!));
+    return sorted;
+  }
+
   /// Starts a background `bluetoothctl` agent (`DisplayYesNo`) that automatically
   /// confirms LE Secure Connections numeric comparison prompts (`(yes/no):`).
   Future<void> _startPairingAgent() async {
     if (_agentProcess != null) return;
     try {
       _agentProcess = await Process.start('bluetoothctl', const <String>[]);
-      _agentOutSub = _agentProcess!.stdout
-          .transform(utf8.decoder)
-          .listen((String chunk) {
+      _agentOutSub = _agentProcess!.stdout.transform(utf8.decoder).listen((
+        String chunk,
+      ) {
         if (chunk.contains('(yes/no):') ||
             chunk.contains('Request confirmation') ||
             chunk.contains('Authorize service')) {
@@ -144,16 +235,13 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
   Future<bool> _isDevicePathConnected(String? devPath) async {
     if (devPath == null) return false;
     try {
-      final res = await Process.run(
-        'busctl',
-        <String>[
-          'get-property',
-          'org.bluez',
-          devPath,
-          'org.bluez.Device1',
-          'Connected',
-        ],
-      );
+      final res = await Process.run('busctl', <String>[
+        'get-property',
+        'org.bluez',
+        devPath,
+        'org.bluez.Device1',
+        'Connected',
+      ]);
       return res.exitCode == 0 && res.stdout.toString().trim() == 'b true';
     } catch (_) {
       return false;
@@ -173,10 +261,11 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
   /// for Brother's Read (`a76eb9e1-...`) and Write (`a76eb9e2-...`) GATT characteristics.
   Future<void> _discoverBrotherGattPaths() async {
     try {
-      final treeRes = await Process.run(
-        'busctl',
-        <String>['tree', '--list', 'org.bluez'],
-      );
+      final treeRes = await Process.run('busctl', <String>[
+        'tree',
+        '--list',
+        'org.bluez',
+      ]);
       if (treeRes.exitCode != 0) return;
 
       final lines = const LineSplitter().convert(treeRes.stdout.toString());
@@ -195,8 +284,7 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
       }
 
       // Order candidate device paths: prefer explicit candidate MACs first, then any other BlueZ device
-      final preferredSuffixes =
-          candidateMacs.map(_macToDbusDevSuffix).toSet();
+      final preferredSuffixes = candidateMacs.map(_macToDbusDevSuffix).toSet();
       final orderedDevs = charPathsByDev.keys.toList()
         ..sort((a, b) {
           final aPref = preferredSuffixes.any((s) => a.endsWith(s)) ? 0 : 1;
@@ -208,16 +296,13 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
         String? foundRead;
         String? foundWrite;
         for (final charPath in charPathsByDev[devPath]!) {
-          final uuidRes = await Process.run(
-            'busctl',
-            <String>[
-              'get-property',
-              'org.bluez',
-              charPath,
-              'org.bluez.GattCharacteristic1',
-              'UUID',
-            ],
-          );
+          final uuidRes = await Process.run('busctl', <String>[
+            'get-property',
+            'org.bluez',
+            charPath,
+            'org.bluez.GattCharacteristic1',
+            'UUID',
+          ]);
           if (uuidRes.exitCode != 0) continue;
           final out = uuidRes.stdout.toString().toLowerCase();
           if (out.contains(
@@ -288,18 +373,15 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
       throw StateError('BLE GATT connection to $macAddress is not open');
     }
 
-    final res = await Process.run(
-      'busctl',
-      <String>[
-        'call',
-        'org.bluez',
-        _readCharPath!,
-        'org.bluez.GattCharacteristic1',
-        'ReadValue',
-        'a{sv}',
-        '0',
-      ],
-    );
+    final res = await Process.run('busctl', <String>[
+      'call',
+      'org.bluez',
+      _readCharPath!,
+      'org.bluez.GattCharacteristic1',
+      'ReadValue',
+      'a{sv}',
+      '0',
+    ]);
     if (res.exitCode != 0) {
       return Uint8List(0);
     }
@@ -417,48 +499,89 @@ final class _UsbDevFsIoctl extends ffi.Struct {
 }
 
 typedef _SocketC = ffi.Int32 Function(
-    ffi.Int32 domain, ffi.Int32 type, ffi.Int32 protocol);
+  ffi.Int32 domain,
+  ffi.Int32 type,
+  ffi.Int32 protocol,
+);
 typedef _SocketDart = int Function(int domain, int type, int protocol);
 
 typedef _ConnectC = ffi.Int32 Function(
-    ffi.Int32 fd, ffi.Pointer<_SockAddrRc> addr, ffi.Uint32 len);
+  ffi.Int32 fd,
+  ffi.Pointer<_SockAddrRc> addr,
+  ffi.Uint32 len,
+);
 typedef _ConnectDart = int Function(
-    int fd, ffi.Pointer<_SockAddrRc> addr, int len);
+  int fd,
+  ffi.Pointer<_SockAddrRc> addr,
+  int len,
+);
 
 typedef _OpenC = ffi.Int32 Function(
-    ffi.Pointer<ffi.Uint8> pathname, ffi.Int32 flags);
+  ffi.Pointer<ffi.Uint8> pathname,
+  ffi.Int32 flags,
+);
 typedef _OpenDart = int Function(ffi.Pointer<ffi.Uint8> pathname, int flags);
 
 typedef _IoctlC = ffi.Int32 Function(
-    ffi.Int32 fd, ffi.Uint64 request, ffi.Pointer<ffi.Void> arg);
+  ffi.Int32 fd,
+  ffi.Uint64 request,
+  ffi.Pointer<ffi.Void> arg,
+);
 typedef _IoctlDart = int Function(
-    int fd, int request, ffi.Pointer<ffi.Void> arg);
+  int fd,
+  int request,
+  ffi.Pointer<ffi.Void> arg,
+);
 
 typedef _PollC = ffi.Int32 Function(
-    ffi.Pointer<_PollFd> fds, ffi.Uint64 nfds, ffi.Int32 timeout);
+  ffi.Pointer<_PollFd> fds,
+  ffi.Uint64 nfds,
+  ffi.Int32 timeout,
+);
 typedef _PollDart = int Function(
-    ffi.Pointer<_PollFd> fds, int nfds, int timeout);
+  ffi.Pointer<_PollFd> fds,
+  int nfds,
+  int timeout,
+);
 
 typedef _GetSockOptC = ffi.Int32 Function(
-    ffi.Int32 fd,
-    ffi.Int32 level,
-    ffi.Int32 optname,
-    ffi.Pointer<ffi.Int32> optval,
-    ffi.Pointer<ffi.Uint32> optlen);
-typedef _GetSockOptDart = int Function(int fd, int level, int optname,
-    ffi.Pointer<ffi.Int32> optval, ffi.Pointer<ffi.Uint32> optlen);
+  ffi.Int32 fd,
+  ffi.Int32 level,
+  ffi.Int32 optname,
+  ffi.Pointer<ffi.Int32> optval,
+  ffi.Pointer<ffi.Uint32> optlen,
+);
+typedef _GetSockOptDart = int Function(
+  int fd,
+  int level,
+  int optname,
+  ffi.Pointer<ffi.Int32> optval,
+  ffi.Pointer<ffi.Uint32> optlen,
+);
 
 typedef _WriteC = ffi.IntPtr Function(
-    ffi.Int32 fd, ffi.Pointer<ffi.Uint8> buf, ffi.IntPtr count);
+  ffi.Int32 fd,
+  ffi.Pointer<ffi.Uint8> buf,
+  ffi.IntPtr count,
+);
 typedef _WriteDart = int Function(
-    int fd, ffi.Pointer<ffi.Uint8> buf, int count);
+  int fd,
+  ffi.Pointer<ffi.Uint8> buf,
+  int count,
+);
 
 typedef _ReadC = ffi.IntPtr Function(
-    ffi.Int32 fd, ffi.Pointer<ffi.Uint8> buf, ffi.IntPtr count);
+  ffi.Int32 fd,
+  ffi.Pointer<ffi.Uint8> buf,
+  ffi.IntPtr count,
+);
 typedef _ReadDart = int Function(int fd, ffi.Pointer<ffi.Uint8> buf, int count);
 
 typedef _FcntlC = ffi.Int32 Function(
-    ffi.Int32 fd, ffi.Int32 cmd, ffi.Int32 arg);
+  ffi.Int32 fd,
+  ffi.Int32 cmd,
+  ffi.Int32 arg,
+);
 typedef _FcntlDart = int Function(int fd, int cmd, int arg);
 
 typedef _CloseC = ffi.Int32 Function(ffi.Int32 fd);
@@ -506,30 +629,36 @@ class LinuxRfcommEndpointDelegate implements StreamEndpointDelegate {
   int get activeChannel => _activeChannel;
 
   static final ffi.DynamicLibrary _libc = ffi.DynamicLibrary.process();
-  static final _SocketDart _socket =
-      _libc.lookupFunction<_SocketC, _SocketDart>('socket');
-  static final _ConnectDart _connect =
-      _libc.lookupFunction<_ConnectC, _ConnectDart>('connect');
-  static final _PollDart _poll =
-      _libc.lookupFunction<_PollC, _PollDart>('poll');
-  static final _GetSockOptDart _getsockopt =
-      _libc.lookupFunction<_GetSockOptC, _GetSockOptDart>('getsockopt');
-  static final _WriteDart _write =
-      _libc.lookupFunction<_WriteC, _WriteDart>('write');
-  static final _ReadDart _read =
-      _libc.lookupFunction<_ReadC, _ReadDart>('read');
-  static final _FcntlDart _fcntl =
-      _libc.lookupFunction<_FcntlC, _FcntlDart>('fcntl');
-  static final _CloseDart _close =
-      _libc.lookupFunction<_CloseC, _CloseDart>('close');
+  static final _SocketDart _socket = _libc
+      .lookupFunction<_SocketC, _SocketDart>('socket');
+  static final _ConnectDart _connect = _libc
+      .lookupFunction<_ConnectC, _ConnectDart>('connect');
+  static final _PollDart _poll = _libc.lookupFunction<_PollC, _PollDart>(
+    'poll',
+  );
+  static final _GetSockOptDart _getsockopt = _libc
+      .lookupFunction<_GetSockOptC, _GetSockOptDart>('getsockopt');
+  static final _WriteDart _write = _libc.lookupFunction<_WriteC, _WriteDart>(
+    'write',
+  );
+  static final _ReadDart _read = _libc.lookupFunction<_ReadC, _ReadDart>(
+    'read',
+  );
+  static final _FcntlDart _fcntl = _libc.lookupFunction<_FcntlC, _FcntlDart>(
+    'fcntl',
+  );
+  static final _CloseDart _close = _libc.lookupFunction<_CloseC, _CloseDart>(
+    'close',
+  );
   static final _ErrnoLocationDart _errnoLocation = _libc
       .lookupFunction<_ErrnoLocationC, _ErrnoLocationDart>('__errno_location');
-  static final _StrerrorDart _strerror =
-      _libc.lookupFunction<_StrerrorC, _StrerrorDart>('strerror');
-  static final _MallocDart _malloc =
-      _libc.lookupFunction<_MallocC, _MallocDart>('malloc');
-  static final _FreeDart _free =
-      _libc.lookupFunction<_FreeC, _FreeDart>('free');
+  static final _StrerrorDart _strerror = _libc
+      .lookupFunction<_StrerrorC, _StrerrorDart>('strerror');
+  static final _MallocDart _malloc = _libc
+      .lookupFunction<_MallocC, _MallocDart>('malloc');
+  static final _FreeDart _free = _libc.lookupFunction<_FreeC, _FreeDart>(
+    'free',
+  );
 
   int _fd = -1;
   Timer? _pollTimer;
@@ -537,10 +666,7 @@ class LinuxRfcommEndpointDelegate implements StreamEndpointDelegate {
       StreamController<Uint8List>.broadcast();
   bool _isOpen = false;
 
-  LinuxRfcommEndpointDelegate({
-    required this.macAddress,
-    this.channel,
-  });
+  LinuxRfcommEndpointDelegate({required this.macAddress, this.channel});
 
   static int get _errno => _errnoLocation().value;
 
@@ -582,8 +708,10 @@ class LinuxRfcommEndpointDelegate implements StreamEndpointDelegate {
     }
     final candidates = <int>[];
     try {
-      final res = await Process.run('sdptool', <String>['browse', mac])
-          .timeout(const Duration(seconds: 3));
+      final res = await Process.run('sdptool', <String>[
+        'browse',
+        mac,
+      ]).timeout(const Duration(seconds: 3));
       if (res.exitCode == 0) {
         final out = res.stdout.toString();
         final blocks = out.split(RegExp(r'\n\s*\n'));
@@ -595,7 +723,10 @@ class LinuxRfcommEndpointDelegate implements StreamEndpointDelegate {
             final m = channelRegex.firstMatch(block);
             if (m != null) {
               final ch = int.tryParse(m.group(1)!);
-              if (ch != null && ch >= 1 && ch <= 30 && !candidates.contains(ch)) {
+              if (ch != null &&
+                  ch >= 1 &&
+                  ch <= 30 &&
+                  !candidates.contains(ch)) {
                 candidates.add(ch);
               }
             }
@@ -747,8 +878,9 @@ class LinuxRfcommEndpointDelegate implements StreamEndpointDelegate {
     for (int i = 0; i < candidates.length; i++) {
       final candidate = candidates[i];
       // Give the primary SDP-resolved channel up to 10s, and fallback channels 4s each.
-      final perChannelTimeout =
-          i == 0 ? const Duration(seconds: 10) : const Duration(seconds: 4);
+      final perChannelTimeout = i == 0
+          ? const Duration(seconds: 10)
+          : const Duration(seconds: 4);
       try {
         connectedFd = await _connectChannel(
           bd,
@@ -878,22 +1010,28 @@ class LinuxUsbDeviceDelegate implements UsbBulkDeviceDelegate {
   final int endpointIn;
 
   static final ffi.DynamicLibrary _libc = ffi.DynamicLibrary.process();
-  static final _OpenDart _open =
-      _libc.lookupFunction<_OpenC, _OpenDart>('open');
-  static final _IoctlDart _ioctl =
-      _libc.lookupFunction<_IoctlC, _IoctlDart>('ioctl');
-  static final _WriteDart _write =
-      _libc.lookupFunction<_WriteC, _WriteDart>('write');
-  static final _ReadDart _read =
-      _libc.lookupFunction<_ReadC, _ReadDart>('read');
-  static final _CloseDart _close =
-      _libc.lookupFunction<_CloseC, _CloseDart>('close');
+  static final _OpenDart _open = _libc.lookupFunction<_OpenC, _OpenDart>(
+    'open',
+  );
+  static final _IoctlDart _ioctl = _libc.lookupFunction<_IoctlC, _IoctlDart>(
+    'ioctl',
+  );
+  static final _WriteDart _write = _libc.lookupFunction<_WriteC, _WriteDart>(
+    'write',
+  );
+  static final _ReadDart _read = _libc.lookupFunction<_ReadC, _ReadDart>(
+    'read',
+  );
+  static final _CloseDart _close = _libc.lookupFunction<_CloseC, _CloseDart>(
+    'close',
+  );
   static final _ErrnoLocationDart _errnoLocation = _libc
       .lookupFunction<_ErrnoLocationC, _ErrnoLocationDart>('__errno_location');
-  static final _MallocDart _malloc =
-      _libc.lookupFunction<_MallocC, _MallocDart>('malloc');
-  static final _FreeDart _free =
-      _libc.lookupFunction<_FreeC, _FreeDart>('free');
+  static final _MallocDart _malloc = _libc
+      .lookupFunction<_MallocC, _MallocDart>('malloc');
+  static final _FreeDart _free = _libc.lookupFunction<_FreeC, _FreeDart>(
+    'free',
+  );
 
   int _fd = -1;
   bool _isOpen = false;
@@ -972,8 +1110,11 @@ class LinuxUsbDeviceDelegate implements UsbBulkDeviceDelegate {
 
           // 2. Claim Interface 0
           ifPtr.value = interfaceNumber;
-          final claimRes =
-              _ioctl(fd, _usbdevfsClaimInterface, ifPtr.cast<ffi.Void>());
+          final claimRes = _ioctl(
+            fd,
+            _usbdevfsClaimInterface,
+            ifPtr.cast<ffi.Void>(),
+          );
           if (claimRes < 0) {
             final err = _errno;
             _close(fd);
@@ -1174,4 +1315,3 @@ class LinuxUsbDeviceDelegate implements UsbBulkDeviceDelegate {
     }
   }
 }
-

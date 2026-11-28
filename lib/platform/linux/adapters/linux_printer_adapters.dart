@@ -15,10 +15,12 @@ class LinuxBluetoothDiscoveryService implements PrinterDiscoveryService {
     Duration timeout = const Duration(seconds: 4),
   }) async* {
     try {
-      await Process.run(
-        'bluetoothctl',
-        <String>['--timeout', '${timeout.inSeconds}', 'scan', 'on'],
-      );
+      await Process.run('bluetoothctl', <String>[
+        '--timeout',
+        '${timeout.inSeconds}',
+        'scan',
+        'on',
+      ]);
     } catch (_) {
       // Ignore if bluetoothctl is unavailable or scan is already active.
     }
@@ -60,10 +62,12 @@ class LinuxBleDiscoveryService implements PrinterDiscoveryService {
   }) async* {
     final scanSec = (timeout.inMilliseconds / 1000).ceil().clamp(1, 10);
     try {
-      await Process.run(
-        'bluetoothctl',
-        <String>['--timeout', '$scanSec', 'scan', 'le'],
-      );
+      await Process.run('bluetoothctl', <String>[
+        '--timeout',
+        '$scanSec',
+        'scan',
+        'le',
+      ]);
     } catch (_) {
       // Ignore if bluetoothctl is unavailable or scan is already active.
     }
@@ -91,14 +95,11 @@ class LinuxBleDiscoveryService implements PrinterDiscoveryService {
       final groupedByName =
           <String, List<({String mac, String name, int score})>>{};
       for (final entry in rawEntries) {
-        final isDefaultMacName =
-            RegExp(r'^[0-9A-Fa-f:-]{17}$').hasMatch(entry.name);
+        final isDefaultMacName = RegExp(r'^[0-9A-Fa-f:-]{17}$')
+            .hasMatch(entry.name);
         final key = isDefaultMacName ? entry.mac : entry.name;
         groupedByName
-            .putIfAbsent(
-              key,
-              () => <({String mac, String name, int score})>[],
-            )
+            .putIfAbsent(key, () => <({String mac, String name, int score})>[])
             .add(entry);
       }
 
@@ -122,22 +123,36 @@ class LinuxBleDiscoveryService implements PrinterDiscoveryService {
     }
   }
 
-  /// Scores a BlueZ device entry so paired/connected devices with resolved GATT services
-  /// take precedence over temporary unbonded BLE Resolvable Private Addresses (RPAs).
+  /// Scores a BlueZ device entry so active BLE GATT endpoints (especially random
+  /// BLE RPAs advertising Brother's GATT service without Classic Serial Port `0x1101`)
+  /// take precedence over stale dual-mode BR/EDR public MAC cache entries.
   static Future<int> _scoreBleDevice(String mac) async {
     int score = 0;
     try {
       final infoRes = await Process.run('bluetoothctl', <String>['info', mac]);
       if (infoRes.exitCode == 0) {
         final out = infoRes.stdout.toString();
-        if (out.contains('Connected: yes')) score += 4;
-        if (out.contains('Paired: yes')) score += 2;
-        if (out.contains('ServicesResolved: yes')) score += 2;
-        if (out.toLowerCase().contains(
-              BleGattDeviceDelegate.brotherServiceUuid,
-            )) {
-          score += 8;
+        final lower = out.toLowerCase();
+        if (out.contains('Connected: yes')) score += 6;
+        if (out.contains('ServicesResolved: yes')) score += 4;
+        if (lower.contains(BleGattDeviceDelegate.brotherServiceUuid)) {
+          score += 10;
         }
+        // On dual-mode printers (e.g. RJ-4250WB), BlueZ often binds the public MAC
+        // to Classic BR/EDR (`00001101-...` Serial Port) once paired over Classic,
+        // causing `bluetoothctl connect <public_mac>` to fail with
+        // `br-connection-profile-unavailable`, while the pure BLE endpoint uses
+        // a `(random)` RPA without Classic SPP.
+        final isRandomBle = lower.contains('(random)');
+        final hasClassicSpp = lower.contains(
+          '00001101-0000-1000-8000-00805f9b34fb',
+        );
+        if (isRandomBle && !hasClassicSpp) {
+          score += 8;
+        } else if (hasClassicSpp) {
+          score -= 4;
+        }
+        if (out.contains('Paired: yes')) score += 1;
       }
     } catch (_) {}
     return score;
@@ -162,10 +177,11 @@ class LinuxWifiDiscoveryService extends WifiDiscoveryService {
 
     // Supplement with Linux Avahi mDNS (_pdl-datastream._tcp port 9100)
     try {
-      final res = await Process.run(
-        'avahi-browse',
-        const <String>['-rt', '-p', '_pdl-datastream._tcp'],
-      ).timeout(const Duration(seconds: 3));
+      final res = await Process.run('avahi-browse', const <String>[
+        '-rt',
+        '-p',
+        '_pdl-datastream._tcp',
+      ]).timeout(const Duration(seconds: 3));
       if (res.exitCode == 0) {
         final lines = const LineSplitter().convert(res.stdout.toString());
         for (final line in lines) {
@@ -201,10 +217,12 @@ class LinuxWifiDiscoveryService extends WifiDiscoveryService {
 
   @override
   Future<
-      ({
-        List<InternetAddress> primaryTargets,
-        List<InternetAddress> subnetSweepTargets,
-      })> collectSnmpTargets() async {
+    ({
+      List<InternetAddress> primaryTargets,
+      List<InternetAddress> subnetSweepTargets,
+    })
+  >
+  collectSnmpTargets() async {
     final base = await super.collectSnmpTargets();
     final primary = <String, InternetAddress>{
       for (final addr in base.primaryTargets) addr.address: addr,
@@ -239,13 +257,10 @@ class LinuxWifiDiscoveryService extends WifiDiscoveryService {
   }
 
   static String _unescapeAvahi(String input) {
-    return input.replaceAllMapped(
-      RegExp(r'\\(\d{3})'),
-      (Match m) {
-        final code = int.tryParse(m.group(1)!) ?? 32;
-        return String.fromCharCode(code);
-      },
-    );
+    return input.replaceAllMapped(RegExp(r'\\(\d{3})'), (Match m) {
+      final code = int.tryParse(m.group(1)!) ?? 32;
+      return String.fromCharCode(code);
+    });
   }
 }
 
@@ -274,9 +289,12 @@ class LinuxUsbDiscoveryService implements PrinterDiscoveryService {
       if (!await dir.exists()) continue;
       try {
         await for (final entity in dir.list()) {
-          final name = entity.uri.pathSegments
-              .lastWhere((s) => s.isNotEmpty, orElse: () => '');
-          final isLp = (dirPath == '/dev/usb' && name.startsWith('lp')) ||
+          final name = entity.uri.pathSegments.lastWhere(
+            (s) => s.isNotEmpty,
+            orElse: () => '',
+          );
+          final isLp =
+              (dirPath == '/dev/usb' && name.startsWith('lp')) ||
               (dirPath == '/dev' && name.startsWith('usblp'));
           if (!isLp) continue;
 
@@ -326,11 +344,13 @@ class LinuxUsbDiscoveryService implements PrinterDiscoveryService {
           final usbfsPath = '/dev/bus/usb/$busPadded/$devPadded';
           if (!seenPaths.add(usbfsPath)) continue;
 
-          final product = await _readSysfsField('${entity.path}/product') ??
+          final product =
+              await _readSysfsField('${entity.path}/product') ??
               'Brother USB ($vid:$pid)';
           final serial = await _readSysfsField('${entity.path}/serial') ?? '';
-          final epMeta =
-              await _parseUsbDescriptors('${entity.path}/descriptors');
+          final epMeta = await _parseUsbDescriptors(
+            '${entity.path}/descriptors',
+          );
 
           yield DiscoveredPrinter(
             modelName: product,
@@ -385,8 +405,9 @@ class LinuxUsbDiscoveryService implements PrinterDiscoveryService {
                 final devNode = '/dev/bus/usb/$bus/$dev';
                 if (!seenPaths.add(devNode)) continue;
                 yield DiscoveredPrinter(
-                  modelName:
-                      cleanName.isEmpty ? 'Brother USB ($vid:$pid)' : cleanName,
+                  modelName: cleanName.isEmpty
+                      ? 'Brother USB ($vid:$pid)'
+                      : cleanName,
                   identifier: devNode,
                   portType: PrinterPortType.usb,
                   metadata: <String, dynamic>{

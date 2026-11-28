@@ -4,7 +4,6 @@ import 'dart:ui';
 
 import 'package:another_brother_native/brother_printer.dart' as native;
 import 'package:flutter/services.dart';
-import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:universal_io/io.dart';
 import 'package:universal_platform/universal_platform.dart';
 
@@ -3559,49 +3558,7 @@ class Printer {
   /// Discover printers which are connectable via BLE. Available
   /// on Android 5.0 or later.
   Future<List<BLEPrinter>> getBLEPrinters(int timeout) async {
-    // TODO Consider moving this to iOS side.
-    if (UniversalPlatform.isIOS) {
-      //BLE Scanning
-      //FlutterBluePlus? flutterBlue = FlutterBluePlus();
-
-      // Start scanning
-      FlutterBluePlus.startScan(
-        withServices: [Guid("A76EB9E0-F3AC-4990-84CF-3A94D2426B2B")],
-        timeout: Duration(seconds: timeout ~/ 1000),
-      );
-
-      Set<BLEPrinter> foundDevices = {};
-      // Listen to scan results
-      FlutterBluePlus.scanResults.listen((results) {
-        for (ScanResult r in results) {
-          BLEPrinter found = BLEPrinter(localName: r.device.localName);
-          if (!foundDevices.contains(found)) {
-            foundDevices.add(found);
-          }
-        }
-      });
-
-      return await Future.delayed(
-        Duration(seconds: timeout ~/ 1000),
-        () => foundDevices.toList(),
-      );
-    }
-
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "timeout": timeout,
-    };
-
-    final List<dynamic> resultList = await _channel.invokeMethod(
-      "getBLEPrinters",
-      params,
-    );
-
-    final List<BLEPrinter> outList = resultList
-        .map((blePrinter) => BLEPrinter.fromMap(blePrinter))
-        .toList();
-    return outList;
+    return _getBlePrintersNative(timeout, mPrinterInfo);
   }
 
   /// Starts a communication with the printer.
@@ -3697,6 +3654,81 @@ class Printer {
     }
   }
 
+  Future<List<BLEPrinter>> _getBlePrintersNative(
+    int timeoutMs,
+    PrinterInfo info,
+  ) async {
+    final effectiveMs = timeoutMs > 0
+        ? timeoutMs.clamp(1000, 30000)
+        : (info.timeout.connectionWaitMSec > 0
+              ? info.timeout.connectionWaitMSec.clamp(1000, 30000)
+              : 3000);
+    final scanTimeout = Duration(milliseconds: effectiveMs);
+
+    native.PrinterDiscoveryService? discoveryService;
+    if (UniversalPlatform.isLinux) {
+      // Note: LinuxBleDiscoveryService uses universal_io's Process.run to query
+      // BlueZ `bluetoothctl scan le` and `bluetoothctl devices`/`info`, which is
+      // a Linux-native operation where universal_io cannot provide cross-platform
+      // or Web equivalents.
+      discoveryService = LinuxBleDiscoveryService();
+    } else if (UniversalPlatform.isAndroid) {
+      // TODO(platform-android): Add Android BLE PrinterDiscoveryService filtering by Brother BLE Service UUID (a76eb9e0-f3ac-4990-84cf-3a94d2426b2b).
+      return <BLEPrinter>[];
+    } else if (UniversalPlatform.isIOS) {
+      // TODO(platform-ios): Add iOS CoreBluetooth BLE PrinterDiscoveryService filtering by Brother BLE Service UUID (a76eb9e0-f3ac-4990-84cf-3a94d2426b2b).
+      return <BLEPrinter>[];
+    } else if (UniversalPlatform.isWindows) {
+      // TODO(platform-windows): Add Windows WinRT BLE PrinterDiscoveryService.
+      return <BLEPrinter>[];
+    } else if (UniversalPlatform.isMacOS) {
+      // TODO(platform-macos): Add macOS CoreBluetooth BLE PrinterDiscoveryService.
+      return <BLEPrinter>[];
+    } else if (UniversalPlatform.isWeb) {
+      // TODO(platform-web): Add Web Bluetooth BLE PrinterDiscoveryService if supported.
+      return <BLEPrinter>[];
+    }
+
+    if (discoveryService == null) {
+      return <BLEPrinter>[];
+    }
+
+    try {
+      final discovered = await discoveryService
+          .discover(timeout: scanTimeout)
+          .toList();
+
+      final targetModelName = info.printerModel != Model.UNSUPPORTED
+          ? info.printerModel.getName()
+          : '';
+      final targetMatches = <BLEPrinter>[];
+      final brotherMatches = <BLEPrinter>[];
+      final seenNames = <String>{};
+
+      for (final device in discovered) {
+        final blePrinter = _toAnotherBrotherBlePrinter(device);
+        final nameKey = blePrinter.localName.trim();
+        if (nameKey.isEmpty || !seenNames.add(nameKey.toUpperCase())) {
+          continue;
+        }
+        _cacheDiscoveredBlePrinter(device, localName: nameKey);
+        if (targetModelName.isNotEmpty &&
+            _matchesBluetoothModelFilter(nameKey, <String>[targetModelName])) {
+          targetMatches.add(blePrinter);
+        } else if (_isLikelyBrotherBlePrinterName(nameKey)) {
+          brotherMatches.add(blePrinter);
+        }
+      }
+
+      if (targetMatches.isNotEmpty) {
+        return targetMatches;
+      }
+      return brotherMatches;
+    } catch (_) {
+      return <BLEPrinter>[];
+    }
+  }
+
   Future<PrinterStatus> _printImageNative(Image image, PrinterInfo info) async {
     final modelId = _toNativeModelId(info.printerModel);
     if (modelId == native.ModelRegistry.fallbackModelId) {
@@ -3764,6 +3796,45 @@ class Printer {
   }
 }
 
+final Map<String, native.DiscoveredPrinter> _cachedBleDiscoveredPrinters =
+    <String, native.DiscoveredPrinter>{};
+
+void _cacheDiscoveredBlePrinter(
+  native.DiscoveredPrinter device, {
+  required String localName,
+}) {
+  final nameKey = localName.trim().toUpperCase();
+  if (nameKey.isNotEmpty) {
+    _cachedBleDiscoveredPrinters[nameKey] = device;
+  }
+  final macKey = device.identifier.trim().toUpperCase();
+  if (macKey.isNotEmpty) {
+    _cachedBleDiscoveredPrinters[macKey] = device;
+  }
+}
+
+native.DiscoveredPrinter? _lookupCachedBlePrinter({
+  required String localName,
+  required String mac,
+}) {
+  if (mac.isNotEmpty) {
+    final byMac = _cachedBleDiscoveredPrinters[mac.toUpperCase()];
+    if (byMac != null) return byMac;
+  }
+  if (localName.isNotEmpty) {
+    final upperName = localName.toUpperCase();
+    final exact = _cachedBleDiscoveredPrinters[upperName];
+    if (exact != null) return exact;
+    for (final entry in _cachedBleDiscoveredPrinters.entries) {
+      if (entry.key.contains(upperName) ||
+          entry.value.modelName.toUpperCase().contains(upperName)) {
+        return entry.value;
+      }
+    }
+  }
+  return null;
+}
+
 BluetoothPrinter _toAnotherBrotherBluetoothPrinter(
   native.DiscoveredPrinter discovered,
 ) {
@@ -3771,6 +3842,46 @@ BluetoothPrinter _toAnotherBrotherBluetoothPrinter(
     modelName: discovered.modelName,
     macAddress: discovered.identifier,
   );
+}
+
+BLEPrinter _toAnotherBrotherBlePrinter(native.DiscoveredPrinter discovered) {
+  final localName =
+      (discovered.metadata['localName'] as String?) ?? discovered.modelName;
+  return BLEPrinter(localName: localName.trim());
+}
+
+bool _isLikelyBrotherBlePrinterName(String localName) {
+  final upper = localName.trim().toUpperCase();
+  if (upper.isEmpty) return false;
+  // Exclude raw MAC-address fallback names (e.g. "DC:0D:30:42:50:EC" or "DC-0D-30-42-50-EC")
+  if (RegExp(r'^[0-9A-F]{2}([:-][0-9A-F]{2}){5}$').hasMatch(upper)) {
+    return false;
+  }
+  const brotherPrefixes = <String>[
+    'RJ-',
+    'RJ_',
+    'QL-',
+    'QL_',
+    'PT-',
+    'PT_',
+    'TD-',
+    'TD_',
+    'PJ-',
+    'PJ_',
+    'MW-',
+    'MW_',
+    'BROTHER',
+  ];
+  for (final prefix in brotherPrefixes) {
+    if (upper.contains(prefix)) {
+      return true;
+    }
+  }
+  final allModelNames = Model.getValues()
+      .where((m) => m != Model.UNSUPPORTED)
+      .map((m) => m.getName())
+      .toList();
+  return _matchesBluetoothModelFilter(localName, allModelNames);
 }
 
 bool _matchesBluetoothModelFilter(
@@ -3847,6 +3958,14 @@ int? _resolveNativePaperId(PrinterInfo info, {required int modelId}) {
       spec.series == native.PrinterSeries.mw) {
     return info.paperSize.getPaperId();
   }
+  if (spec.series == native.PrinterSeries.rj ||
+      spec.series == native.PrinterSeries.td) {
+    // Avoid returning PaperSize.CUSTOM (254) for RJ/TD printers because 254
+    // matches PaperDatabase.pjCustomPaper (PocketJet 2464-dot profile) in
+    // PaperDatabase.getLabelParam. Use PaperDatabase.rj102mmRoll.paperId (301)
+    // as in another_brother_native/example.
+    return native.PaperDatabase.rj102mmRoll.paperId;
+  }
 
   return info.printerModel.getDefaultPaper();
 }
@@ -3876,46 +3995,38 @@ int? _toNativePjFeedModeByte(PjFeedMode feedMode) {
   }
 }
 
+Future<Uint8List?> _loadAssetOrFileBytes(String assetPath) async {
+  if (assetPath.isEmpty) return null;
+  try {
+    final byteData = await rootBundle.load(assetPath);
+    return byteData.buffer.asUint8List(
+      byteData.offsetInBytes,
+      byteData.lengthInBytes,
+    );
+  } catch (_) {
+    final stripped = assetPath.replaceFirst('packages/another_brother/', '');
+    for (final candidate in <String>[assetPath, stripped]) {
+      final file = File(candidate);
+      if (await file.exists()) {
+        return await file.readAsBytes();
+      }
+    }
+  }
+  return null;
+}
+
 Future<Uint8List?> _loadNativeCustomPaperBytes(PrinterInfo info) async {
   final binPaper = info.binCustomPaper;
   if (binPaper != null) {
     final map = binPaper.toMap();
     final assetPath = (map['assetPath'] as String?) ?? '';
-    if (assetPath.isNotEmpty) {
-      try {
-        final byteData = await rootBundle.load(assetPath);
-        return byteData.buffer.asUint8List(
-          byteData.offsetInBytes,
-          byteData.lengthInBytes,
-        );
-      } catch (_) {
-        // Fallback to direct file path if running outside asset bundle context
-        final stripped = assetPath.replaceFirst(
-          'packages/another_brother/',
-          '',
-        );
-        for (final candidate in <String>[assetPath, stripped]) {
-          final file = File(candidate);
-          if (await file.exists()) {
-            return await file.readAsBytes();
-          }
-        }
-      }
-    }
+    final bytes = await _loadAssetOrFileBytes(assetPath);
+    if (bytes != null) return bytes;
   }
 
   if (info.customPaper.isNotEmpty) {
-    try {
-      final file = File(info.customPaper);
-      if (await file.exists()) {
-        return await file.readAsBytes();
-      }
-      final byteData = await rootBundle.load(info.customPaper);
-      return byteData.buffer.asUint8List(
-        byteData.offsetInBytes,
-        byteData.lengthInBytes,
-      );
-    } catch (_) {}
+    final bytes = await _loadAssetOrFileBytes(info.customPaper);
+    if (bytes != null) return bytes;
   }
 
   return null;
@@ -3927,52 +4038,48 @@ native.CustomPaperInfo? _toNativeCustomPaperInfo(
 }) {
   final src = info.customPaperInfo;
   if (src != null) {
-    final spec = native.PrinterSpec.forModel(modelId);
-    final dpi = spec.resolutionX.toDouble();
-    final isInch = src.unit == Unit.Inch;
-    double toDots(double v) => isInch ? (v * dpi) : (v * dpi / 25.4);
-    double toMm(double v) => isInch ? (v * 25.4) : v;
-    double toInches(double v) => isInch ? v : (v / 25.4);
+    final srcModelId = _toNativeModelId(src.printerModel);
+    final effectiveModelId = srcModelId != native.ModelRegistry.fallbackModelId
+        ? srcModelId
+        : modelId;
+    final unit = src.unit == Unit.Inch
+        ? native.CustomPaperUnit.inch
+        : native.CustomPaperUnit.mm;
 
-    final tapeWidthMm = toMm(src.tapeWidth).round().clamp(1, 255);
-    final totalWidthDots = toDots(src.tapeWidth).round();
-    final marginLeftDots = toDots(src.leftMargin).round();
-    final marginRightDots = toDots(src.rightMargin).round();
-    final printableWidthDots =
-        (totalWidthDots - marginLeftDots - marginRightDots).clamp(
-          1,
-          spec.maxPrintWidthDots,
-        );
-    final lengthDots = toDots(src.tapeLength).round().clamp(0, 0xFFFF);
-    final pitchDots = toDots(src.labelPitch).round().clamp(0, 0xFFFF);
-    final marginTopDots = toDots(src.topMargin).round().clamp(0, 0xFFFF);
-    final marginBottomDots = toDots(src.bottomMargin).round().clamp(0, 0xFFFF);
-    final markPosDots = toDots(src.markPosition).round().clamp(0, 0xFFFF);
-    final markHeightDots = toDots(src.markHeight).round().clamp(0, 0xFFFF);
-
-    final int paperKindCode;
     if (src.paperKind == PaperKind.DIE_CUT) {
-      paperKindCode = 1;
-    } else if (src.paperKind == PaperKind.MARKED_ROLL) {
-      paperKindCode = 3;
-    } else {
-      paperKindCode = 2; // Continuous roll
+      return native.CustomPaperInfo.newCustomDieCutPaper(
+        effectiveModelId,
+        unit,
+        src.tapeWidth,
+        src.tapeLength,
+        src.rightMargin,
+        src.leftMargin,
+        src.topMargin,
+        src.bottomMargin,
+        src.labelPitch,
+      );
     }
-
-    return native.CustomPaperInfo(
-      tapeWidthMm: tapeWidthMm,
-      paperWidthInches: toInches(src.tapeWidth),
-      paperLengthInches: toInches(src.tapeLength),
-      widthDots: printableWidthDots,
-      lengthDots: lengthDots,
-      pitchDots: pitchDots,
-      marginTopDots: marginTopDots,
-      marginBottomDots: marginBottomDots,
-      marginLeftDots: marginLeftDots,
-      marginRightDots: marginRightDots,
-      markPositionDots: markPosDots,
-      markLengthDots: markHeightDots,
-      paperKind: paperKindCode,
+    if (src.paperKind == PaperKind.MARKED_ROLL) {
+      return native.CustomPaperInfo.newCustomMarkRollPaper(
+        effectiveModelId,
+        unit,
+        src.tapeWidth,
+        src.tapeLength,
+        src.rightMargin,
+        src.leftMargin,
+        src.topMargin,
+        src.bottomMargin,
+        src.markPosition,
+        src.markHeight,
+      );
+    }
+    return native.CustomPaperInfo.newCustomRollPaper(
+      effectiveModelId,
+      unit,
+      src.tapeWidth,
+      src.rightMargin,
+      src.leftMargin,
+      src.topMargin,
     );
   }
 
@@ -3985,13 +4092,14 @@ native.CustomPaperInfo? _toNativeCustomPaperInfo(
     final lengthDots = info.customPaperLength.clamp(0, 0xFFFF);
     final tapeWidthMm = ((widthDots * 25.4) / dpi).round().clamp(1, 255);
     return native.CustomPaperInfo(
+      modelId: modelId,
       tapeWidthMm: tapeWidthMm,
       paperWidthInches: widthDots / dpi,
       paperLengthInches: lengthDots / dpi,
       widthDots: widthDots,
       lengthDots: lengthDots,
       marginTopDots: info.customFeed.clamp(0, 0xFFFF),
-      paperKind: lengthDots > 0 ? 1 : 2,
+      paperKind: lengthDots > 0 ? 2 : 1,
     );
   }
 
@@ -4056,9 +4164,20 @@ native.PaperProfile _resolveEffectivePaperProfile(
   native.PrintSettings settings,
 ) {
   final spec = native.PrinterSpec.forModel(settings.modelId);
-  if (settings.customPaperCommandBytes != null) {
+  Uint8List? customBytes = settings.customPaperCommandBytes;
+  if ((customBytes == null || customBytes.isEmpty) &&
+      settings.customPaperInfo != null) {
+    final cpResult = native.CustomPaperCommandBuilder.create(
+      settings.customPaperInfo!,
+      modelId: settings.modelId,
+    );
+    if (cpResult.isSuccess && cpResult.commandBytes.isNotEmpty) {
+      customBytes = cpResult.commandBytes;
+    }
+  }
+  if (customBytes != null && customBytes.isNotEmpty) {
     final binDef = native.CustomPaperBinParser.tryParse(
-      settings.customPaperCommandBytes!,
+      customBytes,
       dpi: spec.resolutionX,
     );
     if (binDef != null) {
@@ -4087,28 +4206,6 @@ native.PaperProfile _resolveEffectivePaperProfile(
         isRoll: binDef.isContinuousRoll,
       );
     }
-  }
-  if (settings.customPaperInfo != null) {
-    final cp = settings.customPaperInfo!;
-    return native.PaperProfile(
-      paperId: PaperSize.CUSTOM.getPaperId(),
-      enumId: PaperSize.CUSTOM.getPaperId(),
-      nativeLabelId: PaperSize.CUSTOM.getPaperId(),
-      paperName: cp.sanitizedLabelName,
-      widthDots: cp.widthDots,
-      lengthDots: cp.lengthDots,
-      physicalWidthMm: cp.tapeWidthMm,
-      physicalLengthMm: (cp.paperLengthInches * 25.4).round(),
-      marginTopDots: cp.marginTopDots,
-      marginBottomDots: cp.marginBottomDots,
-      marginLeftDots: cp.marginLeftDots,
-      marginRightDots: cp.marginRightDots,
-      feedMarginDots: settings.feedMarginDots,
-      resolutionX: spec.resolutionX,
-      resolutionY: spec.resolutionY,
-      isDieCut: cp.paperKind == 1,
-      isRoll: cp.paperKind != 1,
-    );
   }
   return native.PaperDatabase.getLabelParam(
     settings.modelId,
@@ -4392,8 +4489,11 @@ Future<native.PrinterTransport?> _createNativeTransport(
     if (UniversalPlatform.isLinux) {
       // Note: LinuxBleGattDeviceDelegate uses Linux BlueZ D-Bus (busctl / bluetoothctl),
       // where universal_io is not applicable.
-      native.DiscoveredPrinter? matched;
-      if (mac.isEmpty || localName.isNotEmpty) {
+      native.DiscoveredPrinter? matched = _lookupCachedBlePrinter(
+        localName: localName,
+        mac: mac,
+      );
+      if (matched == null && (mac.isEmpty || localName.isNotEmpty)) {
         try {
           final discovered = await LinuxBleDiscoveryService()
               .discover(timeout: connectTimeout)
@@ -4401,6 +4501,7 @@ Future<native.PrinterTransport?> _createNativeTransport(
           for (final d in discovered) {
             final dLocalName =
                 (d.metadata['localName'] as String?) ?? d.modelName;
+            _cacheDiscoveredBlePrinter(d, localName: dLocalName);
             final nameMatch =
                 localName.isNotEmpty &&
                 (dLocalName.toUpperCase().contains(localName.toUpperCase()) ||

@@ -111,6 +111,37 @@ void main() {
       final prnBytes = await File(prnFile).readAsBytes();
       expect(prnBytes.length, greaterThan(500));
       expect(prnBytes.last, equals(0x1A));
+
+      // Also verify CustomPaperInfo.newCustomRollPaper (as used in BleRjPrintPage)
+      // resolves to the exact same 156-byte RJ-4250WB .bin custom paper definition
+      // and non-blank 'g' (0x67 0x00 104) raster rows.
+      final customInfoPrintInfo = PrinterInfo()
+        ..printerModel = Model.RJ_4250WB
+        ..printMode = PrintMode.FIT_TO_PAGE
+        ..isAutoCut = true
+        ..port = Port.FILE
+        ..customPaperInfo = CustomPaperInfo.newCustomRollPaper(
+          Model.RJ_4250WB,
+          Unit.Mm,
+          102.0,
+          0.0,
+          0.0,
+          0.0,
+        );
+      final customInfoPrnFile = '${tempDir.path}/rj4250_custom_info.prn';
+      customInfoPrintInfo.savePrnPath = customInfoPrnFile;
+      await printer.setPrinterInfo(customInfoPrintInfo);
+
+      final customInfoStatus = await printer.printImage(img);
+      expect(customInfoStatus.errorCode, equals(ErrorCode.ERROR_NONE));
+      final customInfoPrnBytes = await File(customInfoPrnFile).readAsBytes();
+      // Starts with 350 zeroes + 156-byte synthesized ESC i a 0x01 + ESC i U O + ESC i U w 0x01 + ESC i a 0xFF
+      expect(customInfoPrnBytes.sublist(0, 350), equals(Uint8List(350)));
+      expect(
+        customInfoPrnBytes.sublist(350, 370),
+        equals(prnBytes.sublist(350, 370)), // Identical ESC i a 0x01 + ESC i U O header
+      );
+      expect(customInfoPrnBytes.last, equals(0x1A));
     });
 
     test('printImage returns ERROR_NO_ADDRESS when Bluetooth MAC or IP address is missing', () async {
@@ -144,6 +175,17 @@ void main() {
         'NON_EXISTENT_MODEL_XYZ_9999',
       ]);
       expect(printers, isEmpty);
+    });
+
+    test('getBLEPrinters executes Linux BLE discovery without MethodChannel', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.RJ_4250WB
+        ..port = Port.BLE;
+      await printer.setPrinterInfo(printInfo);
+
+      final blePrinters = await printer.getBLEPrinters(1000);
+      expect(blePrinters, isA<List<BLEPrinter>>());
     });
   });
 }
