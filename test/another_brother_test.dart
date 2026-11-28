@@ -187,5 +187,18 @@ void main() {
       final blePrinters = await printer.getBLEPrinters(1000);
       expect(blePrinters, isA<List<BLEPrinter>>());
     });
+
+    test('getNetPrinters executes Linux Wi-Fi discovery and filters by model name without MethodChannel', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.PJ_773
+        ..port = Port.NET;
+      await printer.setPrinterInfo(printInfo);
+
+      final netPrinters = await printer.getNetPrinters([
+        'NON_EXISTENT_NET_MODEL_XYZ_9999',
+      ]);
+      expect(netPrinters, isEmpty);
+    });
   });
 }

@@ -3489,23 +3489,7 @@ class Printer {
   /// Discover printers of the given model that are connected to the
   /// same network.
   Future<List<NetPrinter>> getNetPrinters(List<String> modelName) async {
-    // TODO If on iOS don't call the platform, do it at the flutter layer.
-
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "models": modelName,
-    };
-
-    final List<dynamic> resultList = await _channel.invokeMethod(
-      "getNetPrinters",
-      params,
-    );
-
-    final List<NetPrinter> outList = resultList
-        .map((netPrinter) => NetPrinter.fromMap(netPrinter))
-        .toList();
-    return outList;
+    return _getNetPrintersNative(modelName, mPrinterInfo);
   }
 
   /// Returns the paried printers matching the model name specified.
@@ -3593,6 +3577,72 @@ class Printer {
 
     final bool result = await _channel.invokeMethod("cancel", params);
     return result;
+  }
+
+  Future<List<NetPrinter>> _getNetPrintersNative(
+    List<String> modelNames,
+    PrinterInfo info,
+  ) async {
+    final scanTimeoutSec = info.timeout.connectionWaitMSec > 0
+        ? ((info.timeout.connectionWaitMSec / 1000).ceil().clamp(2, 10))
+        : 2;
+    final scanTimeout = Duration(seconds: scanTimeoutSec);
+
+    native.PrinterDiscoveryService? discoveryService;
+    if (UniversalPlatform.isLinux) {
+      // Note: LinuxWifiDiscoveryService uses universal_io for File('/proc/net/arp'),
+      // Process.run('avahi-browse'), and InternetAddress, plus raw UDP SNMP port 161
+      // sockets from WifiDiscoveryService. Raw UDP sockets, /proc/net/arp, and
+      // avahi-browse are native operations where universal_io cannot provide Web equivalents.
+      discoveryService = LinuxWifiDiscoveryService();
+    } else if (UniversalPlatform.isAndroid) {
+      // TODO(platform-android): Add Android Wi-Fi / LAN PrinterDiscoveryService (e.g. WifiDiscoveryService / NsdManager).
+      return <NetPrinter>[];
+    } else if (UniversalPlatform.isIOS) {
+      // TODO(platform-ios): Add iOS Wi-Fi / Bonjour PrinterDiscoveryService.
+      return <NetPrinter>[];
+    } else if (UniversalPlatform.isWindows) {
+      // TODO(platform-windows): Add Windows Wi-Fi / LAN PrinterDiscoveryService.
+      return <NetPrinter>[];
+    } else if (UniversalPlatform.isMacOS) {
+      // TODO(platform-macos): Add macOS Wi-Fi / Bonjour PrinterDiscoveryService.
+      return <NetPrinter>[];
+    } else if (UniversalPlatform.isWeb) {
+      // TODO(platform-web): Web does not support raw UDP SNMP port 161 broadcast or mDNS socket discovery.
+      return <NetPrinter>[];
+    }
+
+    if (discoveryService == null) {
+      return <NetPrinter>[];
+    }
+
+    try {
+      final discovered = await discoveryService
+          .discover(timeout: scanTimeout)
+          .toList();
+      final matched = <NetPrinter>[];
+      final seenIps = <String>{};
+
+      for (final device in discovered) {
+        final nodeName = (device.metadata['nodeName'] as String?) ?? '';
+        final modelMatches =
+            _matchesBluetoothModelFilter(device.modelName, modelNames) ||
+            (nodeName.isNotEmpty &&
+                _matchesBluetoothModelFilter(nodeName, modelNames));
+        if (!modelMatches) {
+          continue;
+        }
+        final netPrinter = _toAnotherBrotherNetPrinter(device);
+        final ipKey = netPrinter.ipAddress.trim();
+        if (ipKey.isEmpty || !seenIps.add(ipKey)) {
+          continue;
+        }
+        matched.add(netPrinter);
+      }
+      return matched;
+    } catch (_) {
+      return <NetPrinter>[];
+    }
   }
 
   Future<List<BluetoothPrinter>> _getBluetoothPrintersNative(
@@ -3833,6 +3883,25 @@ native.DiscoveredPrinter? _lookupCachedBlePrinter({
     }
   }
   return null;
+}
+
+NetPrinter _toAnotherBrotherNetPrinter(
+  native.DiscoveredPrinter discovered,
+) {
+  final ip =
+      (discovered.metadata['ipAddress'] as String?) ?? discovered.identifier;
+  final serNo = (discovered.metadata['serialNumber'] as String?) ?? '';
+  final mac = (discovered.metadata['macAddress'] as String?) ?? '';
+  final nodeName = (discovered.metadata['nodeName'] as String?) ?? '';
+  final location = (discovered.metadata['location'] as String?) ?? '';
+  return NetPrinter(
+    modelName: discovered.modelName,
+    serNo: serNo,
+    ipAddress: ip,
+    macAddress: mac,
+    nodeName: nodeName,
+    location: location,
+  );
 }
 
 BluetoothPrinter _toAnotherBrotherBluetoothPrinter(
