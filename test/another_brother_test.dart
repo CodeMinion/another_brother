@@ -77,10 +77,15 @@ void main() {
         expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
 
         final prnBytes = await File(prnFile).readAsBytes();
-        // QL-1110NWB starts with 350 zero preamble bytes + ESC i a 0x01 + ESC @
-        expect(prnBytes.length, greaterThan(400));
+        // QL-1110NWB starts with 350 zero preamble bytes + ESC i a 0x01 + ESC @ (6 bytes)
+        // followed by 36 bytes of media configuration (ESC i !, ESC i z, ESC i K,
+        // ESC i M, ESC i A, ESC i d, M 0x00) and then 16 lines of 'g' (0x67 0x00 0xA2)
+        // uncompressed 162-byte raster rows (16 * 165 = 2640 bytes) + 0x1A.
+        expect(prnBytes.length, equals(350 + 6 + 36 + (16 * 165) + 1));
         expect(prnBytes.sublist(0, 350), equals(Uint8List(350)));
         expect(prnBytes.sublist(350, 356), equals([0x1B, 0x69, 0x61, 0x01, 0x1B, 0x40]));
+        // First raster line at offset 392 must be 'g' (0x67), 0x00, 162 (0xA2)
+        expect(prnBytes.sublist(392, 395), equals([0x67, 0x00, 162]));
         // Ends with 0x1A final print command
         expect(prnBytes.last, equals(0x1A));
       } finally {
