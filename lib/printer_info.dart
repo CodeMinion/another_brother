@@ -3104,11 +3104,7 @@ class Printer {
   }
 
   Future<int> getBootMode() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final int bootMode = await _channel.invokeMethod("getBootMode", params);
-
-    return bootMode;
+    return _getBootModeNative(mPrinterInfo);
   }
 
   Future<String> getFirmFileVer(String filePath) async {
@@ -3936,6 +3932,15 @@ class Printer {
         ).isBatteryWeak(cachedStatus: status);
         return isWeak ? 1 : 0;
       },
+    );
+  }
+
+  Future<int> _getBootModeNative(PrinterInfo info) async {
+    return _executeNativeSessionQuery<int>(
+      info,
+      fallbackValue: -1,
+      action: (session, config) =>
+          session.getBootMode(timeout: config.settings.statusTimeout),
     );
   }
 

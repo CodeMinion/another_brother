@@ -621,5 +621,31 @@ void main() {
       final failedWeak = await printer.getBatteryWeak();
       expect(failedWeak, equals(-1));
     });
+
+    test('getBootMode sends ESC i F i 0x01 inquiry command (1B 69 46 69 01) and returns -1 on missing transport', () async {
+      final outPrnPath = '${tempDir.path}/boot_mode_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final bootMode = await printer.getBootMode();
+      expect(bootMode, isA<int>());
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(
+        writtenBytes,
+        equals(Uint8List.fromList([0x1B, 0x69, 0x46, 0x69, 0x01])),
+      );
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.getBootMode(), equals(-1));
+    });
   });
 }
