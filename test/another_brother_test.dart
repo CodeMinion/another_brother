@@ -499,5 +499,28 @@ void main() {
       final missingStatus = await printer.sendDatabase('${tempDir.path}/missing.csv');
       expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
     });
+
+    test('sendBinaryFile streams raw binary file directly without status check and returns ERROR_FILE_NOT_FOUND when missing', () async {
+      final rawBinary = Uint8List.fromList([0x1B, 0x69, 0x61, 0x01, 0x1B, 0x40, 0x1A]);
+      final binPath = '${tempDir.path}/command.bin';
+      final outPrnPath = '${tempDir.path}/binary_out.prn';
+      await File(binPath).writeAsBytes(rawBinary);
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.sendBinaryFile(binPath);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(writtenBytes, equals(rawBinary));
+
+      final missingStatus = await printer.sendBinaryFile('${tempDir.path}/missing.bin');
+      expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
+    });
   });
 }

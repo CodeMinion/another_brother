@@ -3077,16 +3077,7 @@ class Printer {
   /// not performed, it is sent even if the printer specified by printerModel
   /// is different from the actually connected printer.
   Future<PrinterStatus> sendBinaryFile(String filepath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filepath,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("sendBinaryFile", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _sendBinaryFileNative(filepath, mPrinterInfo);
   }
 
   /// Send the binary data containing the command. Since the status check
@@ -3899,6 +3890,29 @@ class Printer {
           stateHistory: session.stateHistory,
         );
       },
+    );
+  }
+
+  Future<PrinterStatus> _sendBinaryFileNative(
+    String filepath,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final trimmedPath = filepath.trim();
+    if (trimmedPath.isEmpty || !await File(trimmedPath).exists()) {
+      final status = PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_FOUND);
+      mResult = status;
+      return status;
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) => session.sendBinaryFile(trimmedPath),
     );
   }
 
