@@ -465,5 +465,39 @@ void main() {
       final missingStatus = await printer.updateFirm('${tempDir.path}/missing_firm.pd3');
       expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
     });
+
+    test('sendDatabase serializes CSV file into ESC i D B payload with 16-bit checksum and validates file extension and existence', () async {
+      final csvPath = '${tempDir.path}/database.csv';
+      final outPrnPath = '${tempDir.path}/db_out.prn';
+      await File(csvPath).writeAsString('ID,Name\n101,RackA\n');
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.PT_E550W
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.sendDatabase(csvPath);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // Header: ESC i D B [row_count_lo = 2] [row_count_hi = 0] -> 6 bytes
+      // Row 1: [col_count = 2], [2, 'I','D'], [4, 'N','a','m','e'] -> 9 bytes
+      // Row 2: [col_count = 2], [3, '1','0','1'], [5, 'R','a','c','k','A'] -> 11 bytes
+      // Checksum: 2 bytes -> total 28 bytes
+      expect(writtenBytes.length, equals(28));
+      expect(writtenBytes.sublist(0, 6), equals([0x1B, 0x69, 0x44, 0x42, 0x02, 0x00]));
+
+      // Non-.csv file returns ERROR_FILE_NOT_SUPPORTED
+      final badPath = '${tempDir.path}/database.txt';
+      await File(badPath).writeAsString('ID,Name');
+      final badStatus = await printer.sendDatabase(badPath);
+      expect(badStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_SUPPORTED));
+
+      // Missing file returns ERROR_FILE_NOT_FOUND
+      final missingStatus = await printer.sendDatabase('${tempDir.path}/missing.csv');
+      expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
+    });
   });
 }

@@ -3070,16 +3070,7 @@ class Printer {
   //
   //PT-E550W
   Future<PrinterStatus> sendDatabase(String filepath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filepath,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("sendDatabase", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _sendDatabaseNative(filepath, mPrinterInfo);
   }
 
   /// Send the binary file containing the command. Since the status check is
@@ -3843,6 +3834,71 @@ class Printer {
       info,
       transferFile: (session, targetFilePath) =>
           session.updateFirm(targetFilePath),
+    );
+  }
+
+  Future<PrinterStatus> _sendDatabaseNative(
+    String filepath,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final trimmedPath = filepath.trim();
+    if (trimmedPath.isEmpty || !await File(trimmedPath).exists()) {
+      final status = PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_FOUND);
+      mResult = status;
+      return status;
+    }
+
+    if (!trimmedPath.toLowerCase().endsWith('.csv')) {
+      final status = PrinterStatus(
+        errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED,
+      );
+      mResult = status;
+      return status;
+    }
+
+    final String csvContent;
+    try {
+      csvContent = await File(trimmedPath).readAsString();
+    } catch (_) {
+      final status = PrinterStatus(
+        errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED,
+      );
+      mResult = status;
+      return status;
+    }
+
+    final isAsciiValid = csvContent.codeUnits.every((c) => c <= 0x7F);
+    if (!isAsciiValid) {
+      final status = PrinterStatus(
+        errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED,
+      );
+      mResult = status;
+      return status;
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        if (!session.transport.isConnected) {
+          await session.connect();
+        }
+        final sentBytes = await native.DatabaseManager(
+          session.transport,
+        ).sendDatabase(csvContent);
+        return native.PrintJobResult(
+          isSuccess: true,
+          errorCode: native.BrotherErrorCodes.errorNone,
+          status: session.lastStatus,
+          bytesTransmitted: sentBytes.length,
+          stateHistory: session.stateHistory,
+        );
+      },
     );
   }
 
