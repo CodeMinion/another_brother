@@ -3084,16 +3084,7 @@ class Printer {
   /// is not performed, it is sent even if the printer specified by
   /// printerModel is different from the actually connected printer.
   Future<PrinterStatus> sendBinary(Uint8List data) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "data": data,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("sendBinary", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _sendBinaryNative(data, mPrinterInfo);
   }
 
   Future<String> getFirmVersion() async {
@@ -3913,6 +3904,22 @@ class Printer {
       info,
       config: config,
       action: (session) => session.sendBinaryFile(trimmedPath),
+    );
+  }
+
+  Future<PrinterStatus> _sendBinaryNative(
+    Uint8List data,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) => session.sendBinary(data),
     );
   }
 

@@ -522,5 +522,23 @@ void main() {
       final missingStatus = await printer.sendBinaryFile('${tempDir.path}/missing.bin');
       expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
     });
+
+    test('sendBinary transmits raw Uint8List bytes directly without status check', () async {
+      final rawData = Uint8List.fromList([0x1B, 0x69, 0x61, 0x01, 0x1B, 0x40, 0x67, 0x00, 0x01, 0xFF, 0x1A]);
+      final outPrnPath = '${tempDir.path}/send_binary_out.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.sendBinary(rawData);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(writtenBytes, equals(rawData));
+    });
   });
 }
