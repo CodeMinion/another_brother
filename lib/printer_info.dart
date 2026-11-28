@@ -3159,26 +3159,7 @@ class Printer {
     List<PrinterSettingItem> keys,
     Map<PrinterSettingItem, String> outValues,
   ) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "keys": keys
-          .map((printerSettingItem) => printerSettingItem.toMap())
-          .toList(),
-    };
-
-    final Map resultMap = await _channel.invokeMethod(
-      "getPrinterSettings",
-      params,
-    );
-    PrinterStatus status = PrinterStatus.fromMap(resultMap["printerStatus"]);
-    Map<dynamic, dynamic> values = resultMap["values"];
-
-    values.forEach((key, value) {
-      outValues.putIfAbsent(PrinterSettingItem.fromMap(key), () => value);
-    });
-
-    return status;
+    return _getPrinterSettingsNative(keys, outValues, mPrinterInfo);
   }
 
   /// Retrieves the system report of the printer like self-print contents.
@@ -4062,6 +4043,54 @@ class Printer {
     );
   }
 
+  Future<PrinterStatus> _getPrinterSettingsNative(
+    List<PrinterSettingItem> keys,
+    Map<PrinterSettingItem, String> outValues,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final nativeKeys = <native.PrinterSettingItem>[];
+    for (final key in keys) {
+      final nativeKey = _toNativePrinterSettingItem(key);
+      if (nativeKey == null) {
+        final status = PrinterStatus(
+          errorCode: ErrorCode.ERROR_PRINTER_SETTING_NOT_SUPPORTED,
+        );
+        mResult = status;
+        return status;
+      }
+      nativeKeys.add(nativeKey);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        final result = await session.getPrinterSettings(
+          nativeKeys,
+          timeout: config.settings.statusTimeout,
+        );
+        result.settings.forEach((nativeKey, value) {
+          final mappedKey = _toAnotherBrotherPrinterSettingItem(nativeKey);
+          if (mappedKey != PrinterSettingItem.UNSUPPORTED) {
+            outValues[mappedKey] = value;
+          }
+        });
+        return native.PrintJobResult(
+          isSuccess: result.errorCode == native.BrotherErrorCodes.errorNone,
+          errorCode: result.errorCode,
+          status: session.lastStatus,
+          bytesTransmitted: 0,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4462,6 +4491,93 @@ native.PrinterSettingItem? _toNativePrinterSettingItem(
     return native.PrinterSettingItem.btAutoConnection;
   }
   return null;
+}
+
+PrinterSettingItem _toAnotherBrotherPrinterSettingItem(
+  native.PrinterSettingItem item,
+) {
+  switch (item) {
+    case native.PrinterSettingItem.netBootMode:
+      return PrinterSettingItem.NET_BOOTMODE;
+    case native.PrinterSettingItem.netInterface:
+      return PrinterSettingItem.NET_INTERFACE;
+    case native.PrinterSettingItem.netUsedIpv6:
+      return PrinterSettingItem.NET_USED_IPV6;
+    case native.PrinterSettingItem.netPriorityIpv6:
+      return PrinterSettingItem.NET_PRIORITY_IPV6;
+    case native.PrinterSettingItem.netIpv4BootMethod:
+      return PrinterSettingItem.NET_IPV4_BOOTMETHOD;
+    case native.PrinterSettingItem.netStaticIpv4Address:
+      return PrinterSettingItem.NET_STATIC_IPV4ADDRESS;
+    case native.PrinterSettingItem.netSubnetMask:
+      return PrinterSettingItem.NET_SUBNETMASK;
+    case native.PrinterSettingItem.netGateway:
+      return PrinterSettingItem.NET_GATEWAY;
+    case native.PrinterSettingItem.netDnsIpv4BootMethod:
+      return PrinterSettingItem.NET_DNS_IPV4_BOOTMETHOD;
+    case native.PrinterSettingItem.netPrimaryDnsIpv4Address:
+      return PrinterSettingItem.NET_PRIMARY_DNS_IPV4ADDRESS;
+    case native.PrinterSettingItem.netSecondaryDnsIpv4Address:
+      return PrinterSettingItem.NET_SECOND_DNS_IPV4ADDRESS;
+    case native.PrinterSettingItem.netIpv6BootMethod:
+      return PrinterSettingItem.NET_IPV6_BOOTMETHOD;
+    case native.PrinterSettingItem.netStaticIpv6Address:
+      return PrinterSettingItem.NET_STATIC_IPV6ADDRESS;
+    case native.PrinterSettingItem.netPrimaryDnsIpv6Address:
+      return PrinterSettingItem.NET_PRIMARY_DNS_IPV6ADDRESS;
+    case native.PrinterSettingItem.netSecondaryDnsIpv6Address:
+      return PrinterSettingItem.NET_SECOND_DNS_IPV6ADDRESS;
+    case native.PrinterSettingItem.netIpv6AddressList:
+      return PrinterSettingItem.NET_IPV6ADDRESS_LIST;
+    case native.PrinterSettingItem.netCommunicationMode:
+      return PrinterSettingItem.NET_COMMUNICATION_MODE;
+    case native.PrinterSettingItem.netSsid:
+      return PrinterSettingItem.NET_SSID;
+    case native.PrinterSettingItem.netChannel:
+      return PrinterSettingItem.NET_CHANNEL;
+    case native.PrinterSettingItem.netAuthenticationMethod:
+      return PrinterSettingItem.NET_AUTHENTICATION_METHOD;
+    case native.PrinterSettingItem.netEncryptionMode:
+      return PrinterSettingItem.NET_ENCRYPTIONMODE;
+    case native.PrinterSettingItem.netWepKey:
+      return PrinterSettingItem.NET_WEPKEY;
+    case native.PrinterSettingItem.netPassphrase:
+      return PrinterSettingItem.NET_PASSPHRASE;
+    case native.PrinterSettingItem.netUserId:
+      return PrinterSettingItem.NET_USER_ID;
+    case native.PrinterSettingItem.netPassword:
+      return PrinterSettingItem.NET_PASSWORD;
+    case native.PrinterSettingItem.netNodeName:
+      return PrinterSettingItem.NET_NODENAME;
+    case native.PrinterSettingItem.wirelessDirectAutoGeneration:
+      return PrinterSettingItem.WIRELESSDIRECT_KEY_CREATE_MODE;
+    case native.PrinterSettingItem.wirelessDirectSsid:
+      return PrinterSettingItem.WIRELESSDIRECT_SSID;
+    case native.PrinterSettingItem.wirelessDirectKey:
+      return PrinterSettingItem.WIRELESSDIRECT_NETWORK_KEY;
+    case native.PrinterSettingItem.btIsDiscoverable:
+      return PrinterSettingItem.BT_ISDISCOVERABLE;
+    case native.PrinterSettingItem.btDeviceName:
+      return PrinterSettingItem.BT_DEVICENAME;
+    case native.PrinterSettingItem.btBootMode:
+      return PrinterSettingItem.BT_BOOTMODE;
+    case native.PrinterSettingItem.powerInactivityTimeAc:
+      return PrinterSettingItem.PRINTER_POWEROFFTIME;
+    case native.PrinterSettingItem.powerInactivityTimeBattery:
+      return PrinterSettingItem.PRINTER_POWEROFFTIME_BATTERY;
+    case native.PrinterSettingItem.printJpegHalftone:
+      return PrinterSettingItem.PRINT_JPEG_HALFTONE;
+    case native.PrinterSettingItem.printJpegScale:
+      return PrinterSettingItem.PRINT_JPEG_SCALE;
+    case native.PrinterSettingItem.printDensity:
+      return PrinterSettingItem.PRINT_DENSITY;
+    case native.PrinterSettingItem.printSpeed:
+      return PrinterSettingItem.PRINT_SPEED;
+    case native.PrinterSettingItem.btAutoConnection:
+      return PrinterSettingItem.BT_AUTO_CONNECTION;
+    default:
+      return PrinterSettingItem.UNSUPPORTED;
+  }
 }
 
 bool _isLikelyBrotherBlePrinterName(String localName) {

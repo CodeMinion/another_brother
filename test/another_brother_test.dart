@@ -811,5 +811,55 @@ void main() {
         equals(ErrorCode.ERROR_PRINTER_SETTING_NOT_SUPPORTED),
       );
     });
+
+    test('getPrinterSettings sends setting inquiry commands with raster mode framing, populates outValues, and validates keys', () async {
+      final outPrnPath = '${tempDir.path}/get_settings_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final outValues = <PrinterSettingItem, String>{};
+      final status = await printer.getPrinterSettings(
+        [
+          PrinterSettingItem.BT_ISDISCOVERABLE,
+          PrinterSettingItem.PRINT_DENSITY,
+        ],
+        outValues,
+      );
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+      expect(outValues.containsKey(PrinterSettingItem.BT_ISDISCOVERABLE), isTrue);
+      expect(outValues.containsKey(PrinterSettingItem.PRINT_DENSITY), isTrue);
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // 1. Switch to Raster Mode: ESC i a 0x01 (1B 69 61 01)
+      // 2. Read BT_ISDISCOVERABLE: ESC i X B 1 0x01 0x00 0x02 (1B 69 58 42 31 01 00 02)
+      // 3. Read PRINT_DENSITY: ESC i X e 1 0x01 0x00 (1B 69 58 65 31 01 00)
+      // 4. Restore default mode: ESC i a 0xFF (1B 69 61 FF)
+      expect(
+        writtenBytes,
+        equals(
+          Uint8List.fromList([
+            0x1B, 0x69, 0x61, 0x01,
+            0x1B, 0x69, 0x58, 0x42, 0x31, 0x01, 0x00, 0x02,
+            0x1B, 0x69, 0x58, 0x65, 0x31, 0x01, 0x00,
+            0x1B, 0x69, 0x61, 0xFF,
+          ]),
+        ),
+      );
+
+      // Unsupported setting key returns ERROR_PRINTER_SETTING_NOT_SUPPORTED (38)
+      final unsupportedStatus = await printer.getPrinterSettings(
+        [PrinterSettingItem.UNSUPPORTED],
+        <PrinterSettingItem, String>{},
+      );
+      expect(
+        unsupportedStatus.errorCode,
+        equals(ErrorCode.ERROR_PRINTER_SETTING_NOT_SUPPORTED),
+      );
+    });
   });
 }
