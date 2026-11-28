@@ -647,5 +647,19 @@ void main() {
       await printer.setPrinterInfo(printInfo);
       expect(await printer.getBootMode(), equals(-1));
     });
+
+    test('getFirmFileVer extracts version from firmware file header and returns empty string when file is missing', () async {
+      final firmFile = '${tempDir.path}/ql1110_firm.blf';
+      await File(firmFile).writeAsBytes(
+        Uint8List.fromList('BROTHER QL-1110NWB FIRM V1.24\x00'.codeUnits),
+      );
+
+      final printer = Printer();
+      final ver = await printer.getFirmFileVer(firmFile);
+      expect(ver, equals('V1.24'));
+
+      final missingVer = await printer.getFirmFileVer('${tempDir.path}/missing_firm.blf');
+      expect(missingVer, isEmpty);
+    });
   });
 }

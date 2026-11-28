@@ -3108,18 +3108,7 @@ class Printer {
   }
 
   Future<String> getFirmFileVer(String filePath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filePath,
-    };
-
-    final String firmFileVersion = await _channel.invokeMethod(
-      "getFirmFileVer",
-      params,
-    );
-
-    return firmFileVersion;
+    return _getFirmFileVerNative(filePath, mPrinterInfo);
   }
 
   Future<String> getMediaFileVer(String filePath) async {
@@ -3942,6 +3931,33 @@ class Printer {
       action: (session, config) =>
           session.getBootMode(timeout: config.settings.statusTimeout),
     );
+  }
+
+  Future<String> _getFirmFileVerNative(
+    String filePath,
+    PrinterInfo info,
+  ) async {
+    final trimmedPath = filePath.trim();
+    if (trimmedPath.isEmpty || !await File(trimmedPath).exists()) {
+      return '';
+    }
+
+    if (trimmedPath.toLowerCase().endsWith('.pdz')) {
+      try {
+        final archiveBytes = await File(trimmedPath).readAsBytes();
+        final entries = _extractPdzArchiveEntries(archiveBytes);
+        if (entries == null || entries.isEmpty) {
+          return '';
+        }
+        return native.FirmwareAndDeviceManager.extractVersionFromPackageHeader(
+          entries.first.bytes,
+        );
+      } catch (_) {
+        return '';
+      }
+    }
+
+    return native.FirmwareAndDeviceManager.getFirmFileVer(trimmedPath);
   }
 
   Future<T> _executeNativeSessionQuery<T>(
