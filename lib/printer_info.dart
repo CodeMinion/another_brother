@@ -3151,22 +3151,7 @@ class Printer {
   Future<PrinterStatus> updatePrinterSettings(
     Map<PrinterSettingItem, String> settings,
   ) async {
-    final Map<Map<String, dynamic>, String> dartSettings = settings.map(
-      (key, value) => new MapEntry(key.toMap(), value),
-    );
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "settings": dartSettings,
-    };
-
-    final Map resultMap = await _channel.invokeMethod(
-      "updatePrinterSettings",
-      params,
-    );
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _updatePrinterSettingsNative(settings, mPrinterInfo);
   }
 
   /// Get printer settings. See Printer Configurations for available values.
@@ -4029,6 +4014,54 @@ class Printer {
     );
   }
 
+  Future<PrinterStatus> _updatePrinterSettingsNative(
+    Map<PrinterSettingItem, String> settings,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final nativeSettings = <native.PrinterSettingItem, String>{};
+    bool applyReset = false;
+
+    for (final entry in settings.entries) {
+      if (entry.key == PrinterSettingItem.RESET) {
+        final v = entry.value.trim().toLowerCase();
+        applyReset = v.isEmpty || v == '1' || v == 'true';
+        continue;
+      }
+      final nativeKey = _toNativePrinterSettingItem(entry.key);
+      if (nativeKey == null) {
+        final status = PrinterStatus(
+          errorCode: ErrorCode.ERROR_PRINTER_SETTING_NOT_SUPPORTED,
+        );
+        mResult = status;
+        return status;
+      }
+      nativeSettings[nativeKey] = entry.value;
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        final result = await session.updatePrinterSettings(
+          nativeSettings,
+          applyReset: applyReset,
+        );
+        return native.PrintJobResult(
+          isSuccess: result.errorCode == native.BrotherErrorCodes.errorNone,
+          errorCode: result.errorCode,
+          status: session.lastStatus,
+          bytesTransmitted: result.bytesSent.length,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4306,6 +4339,129 @@ TemplateInfo _toAnotherBrotherTemplateInfo(native.TemplateInfo nativeTemplate) {
     fileName: nativeTemplate.name,
     modifiedDateRaw: nativeTemplate.rawDateTimeWord,
   );
+}
+
+native.PrinterSettingItem? _toNativePrinterSettingItem(
+  PrinterSettingItem item,
+) {
+  if (item == PrinterSettingItem.NET_BOOTMODE) {
+    return native.PrinterSettingItem.netBootMode;
+  }
+  if (item == PrinterSettingItem.NET_INTERFACE) {
+    return native.PrinterSettingItem.netInterface;
+  }
+  if (item == PrinterSettingItem.NET_USED_IPV6) {
+    return native.PrinterSettingItem.netUsedIpv6;
+  }
+  if (item == PrinterSettingItem.NET_PRIORITY_IPV6) {
+    return native.PrinterSettingItem.netPriorityIpv6;
+  }
+  if (item == PrinterSettingItem.NET_IPV4_BOOTMETHOD) {
+    return native.PrinterSettingItem.netIpv4BootMethod;
+  }
+  if (item == PrinterSettingItem.NET_STATIC_IPV4ADDRESS) {
+    return native.PrinterSettingItem.netStaticIpv4Address;
+  }
+  if (item == PrinterSettingItem.NET_SUBNETMASK) {
+    return native.PrinterSettingItem.netSubnetMask;
+  }
+  if (item == PrinterSettingItem.NET_GATEWAY) {
+    return native.PrinterSettingItem.netGateway;
+  }
+  if (item == PrinterSettingItem.NET_DNS_IPV4_BOOTMETHOD) {
+    return native.PrinterSettingItem.netDnsIpv4BootMethod;
+  }
+  if (item == PrinterSettingItem.NET_PRIMARY_DNS_IPV4ADDRESS) {
+    return native.PrinterSettingItem.netPrimaryDnsIpv4Address;
+  }
+  if (item == PrinterSettingItem.NET_SECOND_DNS_IPV4ADDRESS) {
+    return native.PrinterSettingItem.netSecondaryDnsIpv4Address;
+  }
+  if (item == PrinterSettingItem.NET_IPV6_BOOTMETHOD) {
+    return native.PrinterSettingItem.netIpv6BootMethod;
+  }
+  if (item == PrinterSettingItem.NET_STATIC_IPV6ADDRESS) {
+    return native.PrinterSettingItem.netStaticIpv6Address;
+  }
+  if (item == PrinterSettingItem.NET_PRIMARY_DNS_IPV6ADDRESS) {
+    return native.PrinterSettingItem.netPrimaryDnsIpv6Address;
+  }
+  if (item == PrinterSettingItem.NET_SECOND_DNS_IPV6ADDRESS) {
+    return native.PrinterSettingItem.netSecondaryDnsIpv6Address;
+  }
+  if (item == PrinterSettingItem.NET_IPV6ADDRESS_LIST) {
+    return native.PrinterSettingItem.netIpv6AddressList;
+  }
+  if (item == PrinterSettingItem.NET_COMMUNICATION_MODE) {
+    return native.PrinterSettingItem.netCommunicationMode;
+  }
+  if (item == PrinterSettingItem.NET_SSID) {
+    return native.PrinterSettingItem.netSsid;
+  }
+  if (item == PrinterSettingItem.NET_CHANNEL) {
+    return native.PrinterSettingItem.netChannel;
+  }
+  if (item == PrinterSettingItem.NET_AUTHENTICATION_METHOD) {
+    return native.PrinterSettingItem.netAuthenticationMethod;
+  }
+  if (item == PrinterSettingItem.NET_ENCRYPTIONMODE) {
+    return native.PrinterSettingItem.netEncryptionMode;
+  }
+  if (item == PrinterSettingItem.NET_WEPKEY) {
+    return native.PrinterSettingItem.netWepKey;
+  }
+  if (item == PrinterSettingItem.NET_PASSPHRASE) {
+    return native.PrinterSettingItem.netPassphrase;
+  }
+  if (item == PrinterSettingItem.NET_USER_ID) {
+    return native.PrinterSettingItem.netUserId;
+  }
+  if (item == PrinterSettingItem.NET_PASSWORD) {
+    return native.PrinterSettingItem.netPassword;
+  }
+  if (item == PrinterSettingItem.NET_NODENAME) {
+    return native.PrinterSettingItem.netNodeName;
+  }
+  if (item == PrinterSettingItem.WIRELESSDIRECT_KEY_CREATE_MODE) {
+    return native.PrinterSettingItem.wirelessDirectAutoGeneration;
+  }
+  if (item == PrinterSettingItem.WIRELESSDIRECT_SSID) {
+    return native.PrinterSettingItem.wirelessDirectSsid;
+  }
+  if (item == PrinterSettingItem.WIRELESSDIRECT_NETWORK_KEY) {
+    return native.PrinterSettingItem.wirelessDirectKey;
+  }
+  if (item == PrinterSettingItem.BT_ISDISCOVERABLE) {
+    return native.PrinterSettingItem.btIsDiscoverable;
+  }
+  if (item == PrinterSettingItem.BT_DEVICENAME) {
+    return native.PrinterSettingItem.btDeviceName;
+  }
+  if (item == PrinterSettingItem.BT_BOOTMODE) {
+    return native.PrinterSettingItem.btBootMode;
+  }
+  if (item == PrinterSettingItem.PRINTER_POWEROFFTIME) {
+    return native.PrinterSettingItem.powerInactivityTimeAc;
+  }
+  if (item == PrinterSettingItem.PRINTER_POWEROFFTIME_BATTERY) {
+    return native.PrinterSettingItem.powerInactivityTimeBattery;
+  }
+  if (item == PrinterSettingItem.PRINT_JPEG_HALFTONE) {
+    return native.PrinterSettingItem.printJpegHalftone;
+  }
+  if (item == PrinterSettingItem.PRINT_JPEG_SCALE) {
+    return native.PrinterSettingItem.printJpegScale;
+  }
+  if (item == PrinterSettingItem.PRINT_DENSITY) {
+    return native.PrinterSettingItem.printDensity;
+  }
+  if (item == PrinterSettingItem.PRINT_SPEED) {
+    return native.PrinterSettingItem.printSpeed;
+  }
+  if (item == PrinterSettingItem.BT_AUTO_CONNECTION) {
+    return native.PrinterSettingItem.btAutoConnection;
+  }
+  return null;
 }
 
 bool _isLikelyBrotherBlePrinterName(String localName) {

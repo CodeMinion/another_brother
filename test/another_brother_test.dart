@@ -757,5 +757,59 @@ void main() {
       final missingAddrStatus = await printer.getPrinterStatus();
       expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
+
+    test('updatePrinterSettings encodes setting write commands with raster mode framing and validates parameters', () async {
+      final outPrnPath = '${tempDir.path}/update_settings_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.updatePrinterSettings({
+        PrinterSettingItem.BT_ISDISCOVERABLE: '1',
+        PrinterSettingItem.PRINT_DENSITY: '2',
+        PrinterSettingItem.RESET: '1',
+      });
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // 1. Switch to Raster Mode: ESC i a 0x01 (1B 69 61 01)
+      // 2. BT_ISDISCOVERABLE = 1: ESC i X B 2 0x01 0x00 0x02 0x01 (1B 69 58 42 32 01 00 02 01)
+      // 3. PRINT_DENSITY = 2: ESC i X e 2 0x01 0x00 0x82 (1B 69 58 65 32 01 00 82)
+      // 4. Save wireless settings: ESC ~ S (1B 7E 53)
+      // 5. Restore default mode: ESC i a 0xFF (1B 69 61 FF)
+      // 6. Apply reset: ESC i U x (1B 69 55 78)
+      expect(
+        writtenBytes,
+        equals(
+          Uint8List.fromList([
+            0x1B, 0x69, 0x61, 0x01,
+            0x1B, 0x69, 0x58, 0x42, 0x32, 0x01, 0x00, 0x02, 0x01,
+            0x1B, 0x69, 0x58, 0x65, 0x32, 0x01, 0x00, 0x82,
+            0x1B, 0x7E, 0x53,
+            0x1B, 0x69, 0x61, 0xFF,
+            0x1B, 0x69, 0x55, 0x78,
+          ]),
+        ),
+      );
+
+      // Out-of-range parameter returns ERROR_INVALID_PARAMETER (39)
+      final invalidStatus = await printer.updatePrinterSettings({
+        PrinterSettingItem.PRINT_DENSITY: '99',
+      });
+      expect(invalidStatus.errorCode, equals(ErrorCode.ERROR_INVALID_PARAMETER));
+
+      // Unsupported setting key returns ERROR_PRINTER_SETTING_NOT_SUPPORTED (38)
+      final unsupportedStatus = await printer.updatePrinterSettings({
+        PrinterSettingItem.UNSUPPORTED: '1',
+      });
+      expect(
+        unsupportedStatus.errorCode,
+        equals(ErrorCode.ERROR_PRINTER_SETTING_NOT_SUPPORTED),
+      );
+    });
   });
 }
