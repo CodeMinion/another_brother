@@ -661,5 +661,19 @@ void main() {
       final missingVer = await printer.getFirmFileVer('${tempDir.path}/missing_firm.blf');
       expect(missingVer, isEmpty);
     });
+
+    test('getMediaFileVer extracts version from media file header and returns empty string when file is missing', () async {
+      final mediaFile = '${tempDir.path}/ql1110_media.pd3';
+      await File(mediaFile).writeAsBytes(
+        Uint8List.fromList('BROTHER QL-1110NWB MEDIA V2.05\x00'.codeUnits),
+      );
+
+      final printer = Printer();
+      final ver = await printer.getMediaFileVer(mediaFile);
+      expect(ver, equals('V2.05'));
+
+      final missingVer = await printer.getMediaFileVer('${tempDir.path}/missing_media.pd3');
+      expect(missingVer, isEmpty);
+    });
   });
 }

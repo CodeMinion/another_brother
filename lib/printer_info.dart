@@ -3112,18 +3112,7 @@ class Printer {
   }
 
   Future<String> getMediaFileVer(String filePath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filePath,
-    };
-
-    final String mediaFileVersion = await _channel.invokeMethod(
-      "getMediaFileVer",
-      params,
-    );
-
-    return mediaFileVersion;
+    return _getMediaFileVerNative(filePath, mPrinterInfo);
   }
 
   /// Removes templates from the printer.
@@ -3958,6 +3947,33 @@ class Printer {
     }
 
     return native.FirmwareAndDeviceManager.getFirmFileVer(trimmedPath);
+  }
+
+  Future<String> _getMediaFileVerNative(
+    String filePath,
+    PrinterInfo info,
+  ) async {
+    final trimmedPath = filePath.trim();
+    if (trimmedPath.isEmpty || !await File(trimmedPath).exists()) {
+      return '';
+    }
+
+    if (trimmedPath.toLowerCase().endsWith('.pdz')) {
+      try {
+        final archiveBytes = await File(trimmedPath).readAsBytes();
+        final entries = _extractPdzArchiveEntries(archiveBytes);
+        if (entries == null || entries.isEmpty) {
+          return '';
+        }
+        return native.FirmwareAndDeviceManager.extractVersionFromPackageHeader(
+          entries.first.bytes,
+        );
+      } catch (_) {
+        return '';
+      }
+    }
+
+    return native.FirmwareAndDeviceManager.getMediaFileVer(trimmedPath);
   }
 
   Future<T> _executeNativeSessionQuery<T>(
