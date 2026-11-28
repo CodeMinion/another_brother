@@ -3141,15 +3141,7 @@ class Printer {
 
   /// Retrieves the printer status.
   Future<PrinterStatus> getPrinterStatus() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final Map resultMap = await _channel.invokeMethod(
-      "getPrinterStatus",
-      params,
-    );
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _getPrinterStatusNative(mPrinterInfo);
   }
 
   /// Update printer settings. See Printer Configurations for available values.
@@ -4005,6 +3997,31 @@ class Printer {
           isSuccess: result.errorCode == native.BrotherErrorCodes.errorNone,
           errorCode: result.errorCode,
           status: session.lastStatus,
+          bytesTransmitted: 0,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
+  }
+
+  Future<PrinterStatus> _getPrinterStatusNative(PrinterInfo info) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        final status = await session.checkStatus(
+          mode: config.settings.statusParseMode,
+          timeout: config.settings.statusTimeout,
+        );
+        return native.PrintJobResult(
+          isSuccess: status.errorCode == native.BrotherErrorCodes.errorNone,
+          errorCode: status.errorCode,
+          status: status,
           bytesTransmitted: 0,
           stateHistory: session.stateHistory,
         );
@@ -5067,12 +5084,25 @@ PrinterStatus _toAnotherBrotherPrinterStatus(
       ? BatteryTernary.No
       : BatteryTernary.Yes;
 
+  final detectedPaper = native.PaperDatabase.detectLoadedPaper(
+    _toNativeModelId(info.printerModel),
+    mediaWidthMm: nativeStatus.mediaWidthMm,
+    mediaLengthMm: nativeStatus.mediaLengthMm,
+    mediaType: nativeStatus.mediaType,
+    inkColorByte: nativeStatus.rawBytes.length > 25
+        ? nativeStatus.rawBytes[25]
+        : 0,
+  );
+  final resolvedLabelId =
+      detectedPaper?.paperId ??
+      (info.labelNameIndex >= 0
+          ? info.printerModel.getLabelID(info.labelNameIndex)
+          : -1);
+
   return PrinterStatus(
     statusBytes: nativeStatus.rawBytes,
     errorCode: errorCode,
-    labelId: info.labelNameIndex >= 0
-        ? info.printerModel.getLabelID(info.labelNameIndex)
-        : -1,
+    labelId: resolvedLabelId,
     labelType: nativeStatus.mediaType,
     isACConnected: isAcConnected,
     isBatteryMounted: isBatteryMounted,

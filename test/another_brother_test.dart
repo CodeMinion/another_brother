@@ -732,5 +732,30 @@ void main() {
       final missingAddrStatus = await printer.getTemplateList(<TemplateInfo>[]);
       expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
+
+    test('getPrinterStatus queries 32-byte hardware status via ESC i S without MethodChannel and resolves loaded labelId', () async {
+      final outPrnPath = '${tempDir.path}/get_printer_status_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.getPrinterStatus();
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+      expect(status.getStatusBytes().length, equals(32));
+      expect(status.getStatusBytes().sublist(0, 3), equals([0x80, 0x20, 0x42]));
+      expect(status.labelId, equals(QL1100.W103.getId()));
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final missingAddrStatus = await printer.getPrinterStatus();
+      expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
+    });
   });
 }
