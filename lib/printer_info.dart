@@ -3050,16 +3050,7 @@ class Printer {
   /// a Windows application. For Bluetooth and USB transfers, use pdz files.
   /// For all interface, use blf files.
   Future<PrinterStatus> transfer(String filepath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filepath,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("transfer", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _transferNative(filepath, mPrinterInfo);
   }
 
   Future<PrinterStatus> updateFirm(String filepath) async {
@@ -3840,6 +3831,105 @@ class Printer {
     );
   }
 
+  Future<PrinterStatus> _transferNative(
+    String filepath,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final trimmedPath = filepath.trim();
+    if (trimmedPath.isEmpty || !await File(trimmedPath).exists()) {
+      final status = PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_FOUND);
+      mResult = status;
+      return status;
+    }
+
+    final lowerPath = trimmedPath.toLowerCase();
+    final isPdz = lowerPath.endsWith('.pdz');
+    final isPd3OrBlf = lowerPath.endsWith('.pd3') || lowerPath.endsWith('.blf');
+    if (!isPdz && !isPd3OrBlf) {
+      final status = PrinterStatus(
+        errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED,
+      );
+      mResult = status;
+      return status;
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        if (!isPdz) {
+          final txResult = await session.transfer(trimmedPath);
+          return native.PrintJobResult(
+            isSuccess: txResult.isSuccess,
+            errorCode: txResult.errorCode,
+            status: session.lastStatus,
+            bytesTransmitted: txResult.bytesTransferred,
+            stateHistory: session.stateHistory,
+          );
+        }
+
+        final archiveBytes = await File(trimmedPath).readAsBytes();
+        final entries = _extractPdzArchiveEntries(archiveBytes);
+        if (entries == null || entries.isEmpty) {
+          return native.PrintJobResult(
+            isSuccess: false,
+            errorCode: native.BrotherErrorCodes.errorUnsupportedFile,
+            status: session.lastStatus,
+            bytesTransmitted: 0,
+            stateHistory: session.stateHistory,
+          );
+        }
+
+        final tempDir = await Directory.systemTemp.createTemp(
+          'another_brother_pdz_',
+        );
+        try {
+          int totalBytesTransferred = 0;
+          for (int i = 0; i < entries.length; i++) {
+            final entry = entries[i];
+            final sanitizedName = entry.name
+                .replaceAll('\\', '/')
+                .split('/')
+                .last;
+            final extractedPath = '${tempDir.path}/${i}_$sanitizedName';
+            await File(extractedPath).writeAsBytes(entry.bytes, flush: true);
+
+            final txResult = await session.transfer(extractedPath);
+            totalBytesTransferred += txResult.bytesTransferred;
+            if (!txResult.isSuccess) {
+              return native.PrintJobResult(
+                isSuccess: false,
+                errorCode: txResult.errorCode,
+                status: session.lastStatus,
+                bytesTransmitted: totalBytesTransferred,
+                stateHistory: session.stateHistory,
+              );
+            }
+          }
+
+          return native.PrintJobResult(
+            isSuccess: true,
+            errorCode: native.BrotherErrorCodes.errorNone,
+            status: session.lastStatus,
+            bytesTransmitted: totalBytesTransferred,
+            stateHistory: session.stateHistory,
+          );
+        } finally {
+          try {
+            if (await tempDir.exists()) {
+              await tempDir.delete(recursive: true);
+            }
+          } catch (_) {}
+        }
+      },
+    );
+  }
+
   Future<PrinterStatus> _executeNativePrintSession(
     PrinterInfo info, {
     required ({int modelId, native.PrintSettings settings}) config,
@@ -4524,6 +4614,160 @@ Future<native.DecodedRgbaImage?> _decodeAndPrepareImageFileForNativePrint(
     info,
     settings: settings,
   );
+}
+
+bool _isSupportedPdzEntryName(String entryName) {
+  final lower = entryName.trim().toLowerCase();
+  if (lower.isEmpty || lower.endsWith('/') || lower.endsWith('\\')) {
+    return false;
+  }
+  return lower.endsWith('.pd3') || lower.endsWith('.blf');
+}
+
+Uint8List? _decompressZipEntryBytes(
+  Uint8List archiveBytes, {
+  required int method,
+  required int dataStart,
+  required int compressedSize,
+}) {
+  if (dataStart < 0 ||
+      compressedSize < 0 ||
+      dataStart + compressedSize > archiveBytes.length) {
+    return null;
+  }
+  final slice = Uint8List.sublistView(
+    archiveBytes,
+    dataStart,
+    dataStart + compressedSize,
+  );
+  if (method == 0) {
+    return Uint8List.fromList(slice);
+  }
+  if (method == 8) {
+    try {
+      return Uint8List.fromList(ZLibCodec(raw: true).decode(slice));
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+/// Extracts `.pd3` / `.blf` entries from a `.pdz` (PKZIP) template archive.
+/// Returns `null` if [archiveBytes] is not a valid ZIP archive.
+List<({String name, Uint8List bytes})>? _extractPdzArchiveEntries(
+  Uint8List archiveBytes,
+) {
+  if (archiveBytes.length < 30 ||
+      archiveBytes[0] != 0x50 ||
+      archiveBytes[1] != 0x4B ||
+      archiveBytes[2] != 0x03 ||
+      archiveBytes[3] != 0x04) {
+    return null;
+  }
+
+  final bd = ByteData.sublistView(archiveBytes);
+  final entries = <({String name, Uint8List bytes})>[];
+
+  // 1. Try locating End of Central Directory (EOCD: 0x06054B50) from the end of the file
+  int eocdOffset = -1;
+  final minEocdSearch = (archiveBytes.length - 65557).clamp(
+    0,
+    archiveBytes.length,
+  );
+  for (int i = archiveBytes.length - 22; i >= minEocdSearch; i--) {
+    if (bd.getUint32(i, Endian.little) == 0x06054B50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset >= 0) {
+    final totalEntries = bd.getUint16(eocdOffset + 10, Endian.little);
+    int cdPos = bd.getUint32(eocdOffset + 16, Endian.little);
+
+    for (int idx = 0; idx < totalEntries; idx++) {
+      if (cdPos + 46 > archiveBytes.length ||
+          bd.getUint32(cdPos, Endian.little) != 0x02014B50) {
+        return null;
+      }
+      final method = bd.getUint16(cdPos + 10, Endian.little);
+      final compSize = bd.getUint32(cdPos + 20, Endian.little);
+      final nameLen = bd.getUint16(cdPos + 28, Endian.little);
+      final extraLen = bd.getUint16(cdPos + 30, Endian.little);
+      final commentLen = bd.getUint16(cdPos + 32, Endian.little);
+      final localHeaderOffset = bd.getUint32(cdPos + 42, Endian.little);
+
+      if (cdPos + 46 + nameLen + extraLen + commentLen > archiveBytes.length ||
+          localHeaderOffset + 30 > archiveBytes.length ||
+          bd.getUint32(localHeaderOffset, Endian.little) != 0x04034B50) {
+        return null;
+      }
+
+      final name = String.fromCharCodes(
+        Uint8List.sublistView(archiveBytes, cdPos + 46, cdPos + 46 + nameLen),
+      );
+      cdPos += 46 + nameLen + extraLen + commentLen;
+
+      if (!_isSupportedPdzEntryName(name)) {
+        continue;
+      }
+
+      final localNameLen = bd.getUint16(localHeaderOffset + 26, Endian.little);
+      final localExtraLen = bd.getUint16(localHeaderOffset + 28, Endian.little);
+      final dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      final decompressed = _decompressZipEntryBytes(
+        archiveBytes,
+        method: method,
+        dataStart: dataStart,
+        compressedSize: compSize,
+      );
+      if (decompressed == null) {
+        return null;
+      }
+      entries.add((name: name, bytes: decompressed));
+    }
+
+    return entries;
+  }
+
+  // 2. Fallback: sequential Local File Header scan (0x04034B50)
+  int offset = 0;
+  while (offset + 30 <= archiveBytes.length &&
+      bd.getUint32(offset, Endian.little) == 0x04034B50) {
+    final flags = bd.getUint16(offset + 6, Endian.little);
+    if ((flags & 0x08) != 0) {
+      // Data descriptor without Central Directory cannot determine compressed size reliably
+      return null;
+    }
+    final method = bd.getUint16(offset + 8, Endian.little);
+    final compSize = bd.getUint32(offset + 18, Endian.little);
+    final nameLen = bd.getUint16(offset + 26, Endian.little);
+    final extraLen = bd.getUint16(offset + 28, Endian.little);
+    final dataStart = offset + 30 + nameLen + extraLen;
+    if (dataStart + compSize > archiveBytes.length) {
+      return null;
+    }
+
+    final name = String.fromCharCodes(
+      Uint8List.sublistView(archiveBytes, offset + 30, offset + 30 + nameLen),
+    );
+    if (_isSupportedPdzEntryName(name)) {
+      final decompressed = _decompressZipEntryBytes(
+        archiveBytes,
+        method: method,
+        dataStart: dataStart,
+        compressedSize: compSize,
+      );
+      if (decompressed == null) {
+        return null;
+      }
+      entries.add((name: name, bytes: decompressed));
+    }
+    offset = dataStart + compSize;
+  }
+
+  return entries;
 }
 
 ErrorCode _missingTransportErrorCode(PrinterInfo info) {

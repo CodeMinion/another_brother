@@ -298,5 +298,134 @@ void main() {
       expect(prnBytes[page1EndOffset], equals(0x0C));
       expect(prnBytes.last, equals(0x1A));
     });
+
+    test('transfer uploads .pd3 and .blf template files and returns ERROR_FILE_NOT_FOUND when file does not exist', () async {
+      // 1. .pd3 transfer: headerLen at byte[1] = 8, total = 20 bytes (body = 12 bytes)
+      final pd3Data = Uint8List(20)
+        ..[0] = 0x50
+        ..[1] = 8
+        ..[2] = 0x30
+        ..[3] = 0x65;
+      for (int i = 8; i < 20; i++) {
+        pd3Data[i] = i;
+      }
+      final pd3Path = '${tempDir.path}/template.pd3';
+      final outPrnPath = '${tempDir.path}/transfer_out.prn';
+      await File(pd3Path).writeAsBytes(pd3Data);
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.transfer(pd3Path);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final transferredBytes = await File(outPrnPath).readAsBytes();
+      // ESC i F I (4B) + ESC i F D (4B) + 8B header + 4B LE length (12) + 12B body = 32B
+      expect(transferredBytes.length, equals(32));
+      expect(transferredBytes.sublist(0, 8), equals([0x1B, 0x69, 0x46, 0x49, 0x1B, 0x69, 0x46, 0x44]));
+
+      // 2. Missing file returns ERROR_FILE_NOT_FOUND (28)
+      final missingStatus = await printer.transfer('${tempDir.path}/non_existent.blf');
+      expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
+    });
+
+    test('transfer extracts .pd3 files from .pdz ZIP archive and transfers each file sequentially', () async {
+      // Build two distinct 20-byte .pd3 payloads
+      final pd3First = Uint8List(20)
+        ..[0] = 0x50
+        ..[1] = 8
+        ..[2] = 0x30
+        ..[3] = 0x65
+        ..[8] = 0x11;
+      final pd3Second = Uint8List(20)
+        ..[0] = 0x50
+        ..[1] = 8
+        ..[2] = 0x30
+        ..[3] = 0x65
+        ..[8] = 0x22;
+
+      // Build a valid PKZIP (.pdz) archive containing both .pd3 files (1st Deflate, 2nd Stored)
+      final deflatedFirst = Uint8List.fromList(ZLibCodec(raw: true).encode(pd3First));
+      final zipBuilder = BytesBuilder();
+      final cdBuilder = BytesBuilder();
+
+      void addZipEntry(String name, Uint8List rawData, Uint8List compData, int method) {
+        final localOffset = zipBuilder.length;
+        final nameBytes = Uint8List.fromList(name.codeUnits);
+
+        final localHeader = ByteData(30)
+          ..setUint32(0, 0x04034B50, Endian.little)
+          ..setUint16(4, 20, Endian.little)
+          ..setUint16(6, 0, Endian.little)
+          ..setUint16(8, method, Endian.little)
+          ..setUint32(18, compData.length, Endian.little)
+          ..setUint32(22, rawData.length, Endian.little)
+          ..setUint16(26, nameBytes.length, Endian.little)
+          ..setUint16(28, 0, Endian.little);
+        zipBuilder
+          ..add(localHeader.buffer.asUint8List())
+          ..add(nameBytes)
+          ..add(compData);
+
+        final cdHeader = ByteData(46)
+          ..setUint32(0, 0x02014B50, Endian.little)
+          ..setUint16(4, 20, Endian.little)
+          ..setUint16(6, 20, Endian.little)
+          ..setUint16(8, 0, Endian.little)
+          ..setUint16(10, method, Endian.little)
+          ..setUint32(20, compData.length, Endian.little)
+          ..setUint32(24, rawData.length, Endian.little)
+          ..setUint16(28, nameBytes.length, Endian.little)
+          ..setUint16(30, 0, Endian.little)
+          ..setUint16(32, 0, Endian.little)
+          ..setUint32(42, localOffset, Endian.little);
+        cdBuilder
+          ..add(cdHeader.buffer.asUint8List())
+          ..add(nameBytes);
+      }
+
+      addZipEntry('template1.pd3', pd3First, deflatedFirst, 8);
+      addZipEntry('template2.pd3', pd3Second, pd3Second, 0);
+
+      final cdOffset = zipBuilder.length;
+      final cdBytes = cdBuilder.takeBytes();
+      zipBuilder.add(cdBytes);
+
+      final eocd = ByteData(22)
+        ..setUint32(0, 0x06054B50, Endian.little)
+        ..setUint16(8, 2, Endian.little)
+        ..setUint16(10, 2, Endian.little)
+        ..setUint32(12, cdBytes.length, Endian.little)
+        ..setUint32(16, cdOffset, Endian.little);
+      zipBuilder.add(eocd.buffer.asUint8List());
+
+      final pdzPath = '${tempDir.path}/bundle.pdz';
+      final outPrnPath = '${tempDir.path}/pdz_transfer_out.prn';
+      await File(pdzPath).writeAsBytes(zipBuilder.takeBytes());
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.transfer(pdzPath);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final transferredBytes = await File(outPrnPath).readAsBytes();
+      // Each 20-byte .pd3 produces 32 transferred bytes -> 2 files = 64 bytes total
+      expect(transferredBytes.length, equals(64));
+      // First file starts with ESC i F I + ESC i F D and has 0x11 at body[0] (offset 20)
+      expect(transferredBytes.sublist(0, 8), equals([0x1B, 0x69, 0x46, 0x49, 0x1B, 0x69, 0x46, 0x44]));
+      expect(transferredBytes[20], equals(0x11));
+      // Second file starts at offset 32 with ESC i F I + ESC i F D and has 0x22 at body[0] (offset 52)
+      expect(transferredBytes.sublist(32, 40), equals([0x1B, 0x69, 0x46, 0x49, 0x1B, 0x69, 0x46, 0x44]));
+      expect(transferredBytes[52], equals(0x22));
+    });
   });
 }
