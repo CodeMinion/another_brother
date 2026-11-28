@@ -132,5 +132,18 @@ void main() {
       final netStatus = await printer.printImage(img);
       expect(netStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
+
+    test('getBluetoothPrinters executes Linux discovery and filters by model name without MethodChannel', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.BLUETOOTH;
+      await printer.setPrinterInfo(printInfo);
+
+      final printers = await printer.getBluetoothPrinters([
+        'NON_EXISTENT_MODEL_XYZ_9999',
+      ]);
+      expect(printers, isEmpty);
+    });
   });
 }

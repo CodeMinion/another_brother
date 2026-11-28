@@ -3513,21 +3513,7 @@ class Printer {
   Future<List<BluetoothPrinter>> getBluetoothPrinters(
     List<String> modelName,
   ) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "models": modelName,
-    };
-
-    final List<dynamic> resultList = await _channel.invokeMethod(
-      "getBluetoothPrinters",
-      params,
-    );
-
-    final List<BluetoothPrinter> outList = resultList
-        .map((bluetoothPrinter) => BluetoothPrinter.fromMap(bluetoothPrinter))
-        .toList();
-    return outList;
+    return _getBluetoothPrintersNative(modelName, mPrinterInfo);
   }
 
   Future<NetPrinter> getNetPrinterInfo(String ipAddress) async {
@@ -3652,6 +3638,65 @@ class Printer {
     return result;
   }
 
+  Future<List<BluetoothPrinter>> _getBluetoothPrintersNative(
+    List<String> modelNames,
+    PrinterInfo info,
+  ) async {
+    final scanTimeoutSec = info.timeout.connectionWaitMSec > 0
+        ? ((info.timeout.connectionWaitMSec / 1000).ceil().clamp(2, 10))
+        : 2;
+    final scanTimeout = Duration(seconds: scanTimeoutSec);
+
+    native.PrinterDiscoveryService? discoveryService;
+    if (UniversalPlatform.isLinux) {
+      // Note: LinuxBluetoothDiscoveryService uses universal_io's Process.run to query
+      // BlueZ `bluetoothctl`, which is a Linux-native operation where universal_io
+      // cannot provide cross-platform or Web equivalents.
+      discoveryService = LinuxBluetoothDiscoveryService();
+    } else if (UniversalPlatform.isAndroid) {
+      // TODO(platform-android): Add Android BluetoothAdapter paired device PrinterDiscoveryService.
+      return <BluetoothPrinter>[];
+    } else if (UniversalPlatform.isIOS) {
+      // TODO(platform-ios): Add iOS ExternalAccessory (MFi) connected/paired Bluetooth PrinterDiscoveryService.
+      return <BluetoothPrinter>[];
+    } else if (UniversalPlatform.isWindows) {
+      // TODO(platform-windows): Add Windows WinRT / Win32 Bluetooth Classic PrinterDiscoveryService.
+      return <BluetoothPrinter>[];
+    } else if (UniversalPlatform.isMacOS) {
+      // TODO(platform-macos): Add macOS IOBluetooth paired device PrinterDiscoveryService.
+      return <BluetoothPrinter>[];
+    } else if (UniversalPlatform.isWeb) {
+      // TODO(platform-web): Web does not support Bluetooth Classic (RFCOMM/SPP) device discovery.
+      return <BluetoothPrinter>[];
+    }
+
+    if (discoveryService == null) {
+      return <BluetoothPrinter>[];
+    }
+
+    try {
+      final discovered = await discoveryService
+          .discover(timeout: scanTimeout)
+          .toList();
+      final matched = <BluetoothPrinter>[];
+      final seenMacs = <String>{};
+
+      for (final device in discovered) {
+        if (!_matchesBluetoothModelFilter(device.modelName, modelNames)) {
+          continue;
+        }
+        final macKey = device.identifier.trim().toUpperCase();
+        if (macKey.isEmpty || !seenMacs.add(macKey)) {
+          continue;
+        }
+        matched.add(_toAnotherBrotherBluetoothPrinter(device));
+      }
+      return matched;
+    } catch (_) {
+      return <BluetoothPrinter>[];
+    }
+  }
+
   Future<PrinterStatus> _printImageNative(Image image, PrinterInfo info) async {
     final modelId = _toNativeModelId(info.printerModel);
     if (modelId == native.ModelRegistry.fallbackModelId) {
@@ -3717,6 +3762,61 @@ class Printer {
       } catch (_) {}
     }
   }
+}
+
+BluetoothPrinter _toAnotherBrotherBluetoothPrinter(
+  native.DiscoveredPrinter discovered,
+) {
+  return BluetoothPrinter(
+    modelName: discovered.modelName,
+    macAddress: discovered.identifier,
+  );
+}
+
+bool _matchesBluetoothModelFilter(
+  String discoveredModelName,
+  List<String> targetModelNames,
+) {
+  final activeFilters = targetModelNames
+      .map((m) => m.trim())
+      .where((m) => m.isNotEmpty)
+      .toList();
+  if (activeFilters.isEmpty) {
+    return true;
+  }
+
+  final discoveredUpper = discoveredModelName.trim().toUpperCase();
+  if (discoveredUpper.isEmpty) {
+    return false;
+  }
+  final discoveredHyphenated = discoveredUpper.replaceAll('_', '-');
+  final discoveredCompact = discoveredUpper.replaceAll(
+    RegExp(r'[-_\s]'),
+    '',
+  );
+
+  for (final rawTarget in activeFilters) {
+    final targetUpper = rawTarget.toUpperCase();
+    final targetHyphenated = targetUpper.replaceAll('_', '-');
+    final targetCompact = targetUpper.replaceAll(RegExp(r'[-_\s]'), '');
+
+    if (discoveredUpper.contains(targetUpper) ||
+        discoveredHyphenated.contains(targetHyphenated) ||
+        (targetCompact.isNotEmpty &&
+            discoveredCompact.contains(targetCompact))) {
+      return true;
+    }
+
+    // Handle PT models that may advertise without the "PT-" prefix (e.g. "P910BT" for "PT-P910BT").
+    if (targetHyphenated.startsWith('PT-') && targetHyphenated.length >= 7) {
+      final withoutPtPrefix = targetHyphenated.substring(3);
+      if (discoveredHyphenated.contains(withoutPtPrefix)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 int _toNativeModelId(Model model) {
