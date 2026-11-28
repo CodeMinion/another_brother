@@ -861,5 +861,32 @@ void main() {
         equals(ErrorCode.ERROR_PRINTER_SETTING_NOT_SUPPORTED),
       );
     });
+
+    test('getSystemReport sends ESC i X G inquiry command (1B 69 58 47) on non-NET ports and returns empty string on Port.NET', () async {
+      final outPrnPath = '${tempDir.path}/system_report_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final report = await printer.getSystemReport();
+      expect(report, isA<String>());
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(
+        writtenBytes,
+        equals(Uint8List.fromList([0x1B, 0x69, 0x58, 0x47])),
+      );
+
+      // Port.NET returns empty string immediately per API specification
+      printInfo
+        ..port = Port.NET
+        ..ipAddress = '127.0.0.1';
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.getSystemReport(), isEmpty);
+    });
   });
 }

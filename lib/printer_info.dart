@@ -3165,14 +3165,7 @@ class Printer {
   /// Retrieves the system report of the printer like self-print contents.
   /// Available if port is other than Port.NET.
   Future<String> getSystemReport() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final String systemReport = await _channel.invokeMethod(
-      "getSystemReport",
-      params,
-    );
-
-    return systemReport;
+    return _getSystemReportNative(mPrinterInfo);
   }
 
   /// Retrieves the battery information of the printer.
@@ -4088,6 +4081,18 @@ class Printer {
           stateHistory: session.stateHistory,
         );
       },
+    );
+  }
+
+  Future<String> _getSystemReportNative(PrinterInfo info) async {
+    if (info.port == Port.NET) {
+      return '';
+    }
+    return _executeNativeSessionQuery<String>(
+      info,
+      fallbackValue: '',
+      action: (session, config) =>
+          session.getSystemReport(timeout: config.settings.statusTimeout),
     );
   }
 
