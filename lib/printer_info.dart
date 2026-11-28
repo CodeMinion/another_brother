@@ -1,7 +1,11 @@
-import 'dart:io';
-import 'dart:ui';
 import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi' as ffi;
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui';
 
+import 'package:another_brother_native/brother_printer.dart' as native;
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
@@ -2677,30 +2681,7 @@ class Printer {
 
   /// Print the image using print settings set by setPrinterInfo.
   Future<PrinterStatus> printImage(Image image) async {
-
-      var imageBytes = await image.toByteData(format: ImageByteFormat.png);
-      if (imageBytes == null) {
-        return PrinterStatus(errorCode: ErrorCode.ERROR_UNSUPPORTED_MEDIA);
-      }
-
-      var outByteArray = Uint8List(imageBytes.lengthInBytes);
-      for (int i = 0; i < imageBytes.lengthInBytes; i ++) {
-        outByteArray[i] = imageBytes.getUint8(i);
-      }
-
-      var params = {
-        "printerId": mPrinterId,
-        "printInfo": mPrinterInfo.toMap(),
-        "imageBytes": outByteArray
-      };
-
-      final Map resultMap = await _channel.invokeMethod("printImage", params);
-
-      print("Print Result: ${resultMap} ");
-
-      PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-      return status;
+    return _printImageNative(image, mPrinterInfo);
   }
 
 
@@ -3375,5 +3356,2381 @@ class Printer {
     return result;
   }
 
+  Future<PrinterStatus> _printImageNative(
+    Image image,
+    PrinterInfo info,
+  ) async {
+    final modelId = _toNativeModelId(info.printerModel);
+    if (modelId == native.ModelRegistry.fallbackModelId) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final customPaperBytes = await _loadNativeCustomPaperBytes(info);
+    final nativeCustomPaperInfo = _toNativeCustomPaperInfo(
+      info,
+      modelId: modelId,
+    );
+    final paperId = _resolveNativePaperId(info, modelId: modelId);
+    final settings = _toNativePrintSettings(
+      info,
+      modelId: modelId,
+      paperId: paperId,
+      customPaperInfo: nativeCustomPaperInfo,
+      customPaperCommandBytes: customPaperBytes,
+    );
+
+    final prepared = await _prepareImageForNativePrint(
+      image,
+      info,
+      settings: settings,
+    );
+    if (prepared == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_UNSUPPORTED_MEDIA);
+    }
+
+    final transport = await _createNativeTransport(
+      info,
+      modelId: modelId,
+      settings: settings,
+    );
+    if (transport == null) {
+      return PrinterStatus(errorCode: _missingTransportErrorCode(info));
+    }
+
+    final session = native.PrinterSession(
+      transport: transport,
+      modelId: modelId,
+    );
+
+    try {
+      final result = await session.printImage(
+        prepared.rgbaPixels,
+        prepared.width,
+        prepared.height,
+        settings,
+      );
+      final status = _toAnotherBrotherPrinterStatus(result, info);
+      mResult = status;
+      return status;
+    } catch (_) {
+      final status = PrinterStatus(
+        errorCode: ErrorCode.ERROR_COMMUNICATION_ERROR,
+      );
+      mResult = status;
+      return status;
+    } finally {
+      try {
+        await session.disconnect();
+      } catch (_) {}
+    }
+  }
+}
+
+int _toNativeModelId(Model model) {
+  final byName = native.ModelRegistry.findByName(model.getName());
+  if (byName != null) {
+    return byName.id;
+  }
+  final id = model.getId();
+  if (id >= 0 && id < native.ModelRegistry.models.length) {
+    return id;
+  }
+  return native.ModelRegistry.fallbackModelId;
+}
+
+int? _resolveNativePaperId(PrinterInfo info, {required int modelId}) {
+  if (info.printerModel.labelPrinter()) {
+    if (info.labelNameIndex >= 0) {
+      final labelId = info.printerModel.getLabelID(info.labelNameIndex);
+      if (labelId != 255) {
+        return labelId;
+      }
+    }
+    return info.printerModel.getDefaultPaper();
+  }
+
+  final spec = native.PrinterSpec.forModel(modelId);
+  if (spec.series == native.PrinterSeries.pj ||
+      spec.series == native.PrinterSeries.mw) {
+    return info.paperSize.getPaperId();
+  }
+
+  return info.printerModel.getDefaultPaper();
+}
+
+native.HalftoneMode _toNativeHalftoneMode(Halftone halftone) {
+  if (halftone == Halftone.THRESHOLD) {
+    return native.HalftoneMode.binaryThreshold;
+  }
+  if (halftone == Halftone.ERRORDIFFUSION) {
+    return native.HalftoneMode.errorDiffusion;
+  }
+  return native.HalftoneMode.patternDither;
+}
+
+int? _toNativePjFeedModeByte(PjFeedMode feedMode) {
+  switch (feedMode.getId()) {
+    case 1: // PJ_FEED_MODE_FREE
+      return 0x00;
+    case 2: // PJ_FEED_MODE_FIXEDPAGE
+      return 0x01;
+    case 3: // PJ_FEED_MODE_ENDOFPAGE
+      return 0x02;
+    case 4: // PJ_FEED_MODE_ENDOFPAGERETRACT
+      return 0x03;
+    default:
+      return null;
+  }
+}
+
+Future<Uint8List?> _loadNativeCustomPaperBytes(PrinterInfo info) async {
+  final binPaper = info.binCustomPaper;
+  if (binPaper != null) {
+    final map = binPaper.toMap();
+    final assetPath = (map['assetPath'] as String?) ?? '';
+    if (assetPath.isNotEmpty) {
+      try {
+        final byteData = await rootBundle.load(assetPath);
+        return byteData.buffer.asUint8List(
+          byteData.offsetInBytes,
+          byteData.lengthInBytes,
+        );
+      } catch (_) {
+        // Fallback to direct file path if running outside asset bundle context
+        final stripped = assetPath.replaceFirst(
+          'packages/another_brother/',
+          '',
+        );
+        for (final candidate in <String>[assetPath, stripped]) {
+          final file = File(candidate);
+          if (await file.exists()) {
+            return await file.readAsBytes();
+          }
+        }
+      }
+    }
+  }
+
+  if (info.customPaper.isNotEmpty) {
+    try {
+      final file = File(info.customPaper);
+      if (await file.exists()) {
+        return await file.readAsBytes();
+      }
+      final byteData = await rootBundle.load(info.customPaper);
+      return byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+    } catch (_) {}
+  }
+
+  return null;
+}
+
+native.CustomPaperInfo? _toNativeCustomPaperInfo(
+  PrinterInfo info, {
+  required int modelId,
+}) {
+  final src = info.customPaperInfo;
+  if (src != null) {
+    final spec = native.PrinterSpec.forModel(modelId);
+    final dpi = spec.resolutionX.toDouble();
+    final isInch = src.unit == Unit.Inch;
+    double toDots(double v) => isInch ? (v * dpi) : (v * dpi / 25.4);
+    double toMm(double v) => isInch ? (v * 25.4) : v;
+    double toInches(double v) => isInch ? v : (v / 25.4);
+
+    final tapeWidthMm = toMm(src.tapeWidth).round().clamp(1, 255);
+    final totalWidthDots = toDots(src.tapeWidth).round();
+    final marginLeftDots = toDots(src.leftMargin).round();
+    final marginRightDots = toDots(src.rightMargin).round();
+    final printableWidthDots =
+        (totalWidthDots - marginLeftDots - marginRightDots)
+            .clamp(1, spec.maxPrintWidthDots);
+    final lengthDots = toDots(src.tapeLength).round().clamp(0, 0xFFFF);
+    final pitchDots = toDots(src.labelPitch).round().clamp(0, 0xFFFF);
+    final marginTopDots = toDots(src.topMargin).round().clamp(0, 0xFFFF);
+    final marginBottomDots = toDots(src.bottomMargin).round().clamp(0, 0xFFFF);
+    final markPosDots = toDots(src.markPosition).round().clamp(0, 0xFFFF);
+    final markHeightDots = toDots(src.markHeight).round().clamp(0, 0xFFFF);
+
+    final int paperKindCode;
+    if (src.paperKind == PaperKind.DIE_CUT) {
+      paperKindCode = 1;
+    } else if (src.paperKind == PaperKind.MARKED_ROLL) {
+      paperKindCode = 3;
+    } else {
+      paperKindCode = 2; // Continuous roll
+    }
+
+    return native.CustomPaperInfo(
+      tapeWidthMm: tapeWidthMm,
+      paperWidthInches: toInches(src.tapeWidth),
+      paperLengthInches: toInches(src.tapeLength),
+      widthDots: printableWidthDots,
+      lengthDots: lengthDots,
+      pitchDots: pitchDots,
+      marginTopDots: marginTopDots,
+      marginBottomDots: marginBottomDots,
+      marginLeftDots: marginLeftDots,
+      marginRightDots: marginRightDots,
+      markPositionDots: markPosDots,
+      markLengthDots: markHeightDots,
+      paperKind: paperKindCode,
+    );
+  }
+
+  if (info.paperSize == PaperSize.CUSTOM &&
+      info.customPaperWidth > 0 &&
+      !info.printerModel.labelPrinter()) {
+    final spec = native.PrinterSpec.forModel(modelId);
+    final dpi = spec.resolutionX.toDouble();
+    final widthDots = info.customPaperWidth.clamp(1, spec.maxPrintWidthDots);
+    final lengthDots = info.customPaperLength.clamp(0, 0xFFFF);
+    final tapeWidthMm = ((widthDots * 25.4) / dpi).round().clamp(1, 255);
+    return native.CustomPaperInfo(
+      tapeWidthMm: tapeWidthMm,
+      paperWidthInches: widthDots / dpi,
+      paperLengthInches: lengthDots / dpi,
+      widthDots: widthDots,
+      lengthDots: lengthDots,
+      marginTopDots: info.customFeed.clamp(0, 0xFFFF),
+      paperKind: lengthDots > 0 ? 1 : 2,
+    );
+  }
+
+  return null;
+}
+
+native.PrintSettings _toNativePrintSettings(
+  PrinterInfo info, {
+  required int modelId,
+  required int? paperId,
+  required native.CustomPaperInfo? customPaperInfo,
+  required Uint8List? customPaperCommandBytes,
+}) {
+  final spec = native.PrinterSpec.forModel(modelId);
+  final isTwoColor = spec.twoColorSupported && paperId == QL700.W62RB.getId();
+  final feedMarginDots = info.labelMargin > 0
+      ? info.labelMargin
+      : (info.customFeed > 0 ? info.customFeed : spec.defaultFeedMarginDots);
+  final timeoutSec = info.timeout.receiveTimeoutSec > 0
+      ? info.timeout.receiveTimeoutSec
+      : 5;
+
+  return native.PrintSettings(
+    modelId: modelId,
+    paperId: paperId,
+    customPaperInfo: customPaperInfo,
+    customPaperCommandBytes: customPaperCommandBytes,
+    halftoneMode: _toNativeHalftoneMode(info.halftone),
+    binaryThreshold: info.thresholdingValue.clamp(0, 255),
+    compressPackBits: !info.rawMode,
+    useMode9: info.mode9,
+    twoColorRedBlack: isTwoColor,
+    autoCut: info.isAutoCut,
+    halfCut: info.isHalfCut,
+    cutAtEnd: info.isCutAtEnd || info.isLabelEndCut,
+    specialTape: info.isSpecialTape,
+    highResolution: info.printQuality == PrintQuality.HIGH_RESOLUTION,
+    mirrorPrint: info.mirrorPrint,
+    rotate180: info.rotate180,
+    cutPageInterval: 1,
+    feedMarginDots: feedMarginDots,
+    copies: info.numberOfCopies > 0 ? info.numberOfCopies : 1,
+    verifyStatusBeforePrint: !info.skipStatusCheck,
+    pollCompletionAfterPrint:
+        !info.skipStatusCheck &&
+        info.checkPrintEnd != CheckPrintEnd.CPE_NO_CHECK,
+    statusTimeout: Duration(seconds: timeoutSec.clamp(1, 30)),
+    pjDensity: info.pjDensity.clamp(0, 10),
+    pjSpeed: info.pjSpeed.clamp(0, 5),
+    pjCarbon2Ply: info.pjCarbon,
+    pjDashLine: info.dashLine,
+    pjRollPrinterCase: info.rollPrinterCase.getId().clamp(1, 4),
+    pjFeedModeByte: _toNativePjFeedModeByte(info.pjFeedMode),
+  );
+}
+
+native.PaperProfile _resolveEffectivePaperProfile(
+  native.PrintSettings settings,
+) {
+  final spec = native.PrinterSpec.forModel(settings.modelId);
+  if (settings.customPaperCommandBytes != null) {
+    final binDef = native.CustomPaperBinParser.tryParse(
+      settings.customPaperCommandBytes!,
+      dpi: spec.resolutionX,
+    );
+    if (binDef != null) {
+      return native.PaperProfile(
+        paperId: binDef.paperId,
+        enumId: binDef.paperId,
+        nativeLabelId: binDef.paperId,
+        paperName: binDef.metricDisplayName.isNotEmpty
+            ? 'Custom (${binDef.metricDisplayName})'
+            : 'CUSTOM_BIN',
+        widthDots: binDef.widthDots,
+        lengthDots: binDef.lengthDots,
+        paperWidthDots: binDef.paperWidthDots,
+        paperLengthDots: binDef.paperLengthDots,
+        physicalWidthMm: binDef.tapeWidthMm,
+        physicalLengthMm: binDef.tapeLengthMm,
+        escIzWidthMm: binDef.escIzWidthMm,
+        escIzLengthMm: binDef.tapeLengthMm,
+        rightPinOffsetDots: binDef.rightPinOffsetDots,
+        marginLeftDots: binDef.marginLeftDots,
+        marginTopDots: binDef.feedMarginDots,
+        feedMarginDots: binDef.feedMarginDots,
+        resolutionX: spec.resolutionX,
+        resolutionY: spec.resolutionY,
+        isDieCut: !binDef.isContinuousRoll,
+        isRoll: binDef.isContinuousRoll,
+      );
+    }
+  }
+  if (settings.customPaperInfo != null) {
+    final cp = settings.customPaperInfo!;
+    return native.PaperProfile(
+      paperId: PaperSize.CUSTOM.getPaperId(),
+      enumId: PaperSize.CUSTOM.getPaperId(),
+      nativeLabelId: PaperSize.CUSTOM.getPaperId(),
+      paperName: cp.sanitizedLabelName,
+      widthDots: cp.widthDots,
+      lengthDots: cp.lengthDots,
+      physicalWidthMm: cp.tapeWidthMm,
+      physicalLengthMm: (cp.paperLengthInches * 25.4).round(),
+      marginTopDots: cp.marginTopDots,
+      marginBottomDots: cp.marginBottomDots,
+      marginLeftDots: cp.marginLeftDots,
+      marginRightDots: cp.marginRightDots,
+      feedMarginDots: settings.feedMarginDots,
+      resolutionX: spec.resolutionX,
+      resolutionY: spec.resolutionY,
+      isDieCut: cp.paperKind == 1,
+      isRoll: cp.paperKind != 1,
+    );
+  }
+  return native.PaperDatabase.getLabelParam(
+    settings.modelId,
+    paperId: settings.paperId,
+  );
+}
+
+Future<native.DecodedRgbaImage?> _prepareImageForNativePrint(
+  Image sourceImage,
+  PrinterInfo info, {
+  required native.PrintSettings settings,
+}) async {
+  final srcWidth = sourceImage.width;
+  final srcHeight = sourceImage.height;
+  if (srcWidth <= 0 || srcHeight <= 0) {
+    return null;
+  }
+
+  final paper = _resolveEffectivePaperProfile(settings);
+  final printableWidth = paper.widthDots > 0 ? paper.widthDots : srcWidth;
+  final printableLength = paper.lengthDots; // 0 for continuous roll
+
+  final isLandscape = info.orientation == Orientation.LANDSCAPE;
+  final orientedWidth = isLandscape ? srcHeight : srcWidth;
+  final orientedHeight = isLandscape ? srcWidth : srcHeight;
+
+  double scaleX = 1.0;
+  double scaleY = 1.0;
+
+  if (info.printMode == PrintMode.FIT_TO_PAGE ||
+      info.printMode == PrintMode.FIT_TO_PAPER) {
+    if (printableLength > 0) {
+      final sx = printableWidth / orientedWidth;
+      final sy = printableLength / orientedHeight;
+      final s = sx < sy ? sx : sy;
+      scaleX = s;
+      scaleY = s;
+    } else {
+      final s = printableWidth / orientedWidth;
+      scaleX = s;
+      scaleY = s;
+    }
+  } else if (info.printMode == PrintMode.SCALE) {
+    final s = info.scaleValue > 0 ? info.scaleValue : 1.0;
+    scaleX = s;
+    scaleY = s;
+  }
+
+  final scaledWidth = (orientedWidth * scaleX).round().clamp(1, printableWidth);
+  final scaledHeight = (orientedHeight * scaleY).round().clamp(1, 0x7FFF);
+
+  final targetWidth = printableWidth;
+  final targetHeight = printableLength > 0 ? printableLength : scaledHeight;
+
+  // Fast path: no orientation change, no scaling, and dimensions already match
+  if (!isLandscape &&
+      scaledWidth == srcWidth &&
+      scaledHeight == srcHeight &&
+      targetWidth == srcWidth &&
+      targetHeight == srcHeight &&
+      info.margin.left == 0 &&
+      info.margin.top == 0) {
+    final byteData = await sourceImage.toByteData(
+      format: ImageByteFormat.rawRgba,
+    );
+    if (byteData == null) return null;
+    return native.DecodedRgbaImage(
+      rgbaPixels: byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      ),
+      width: srcWidth,
+      height: srcHeight,
+    );
+  }
+
+  double dx = info.margin.left.toDouble();
+  if (info.align == Align.CENTER) {
+    dx += (targetWidth - scaledWidth) / 2.0;
+  } else if (info.align == Align.RIGHT) {
+    dx += (targetWidth - scaledWidth).toDouble();
+  }
+
+  double dy = info.margin.top.toDouble();
+  if (printableLength > 0) {
+    if (info.valign == VAlign.MIDDLE) {
+      dy += (targetHeight - scaledHeight) / 2.0;
+    } else if (info.valign == VAlign.BOTTOM) {
+      dy += (targetHeight - scaledHeight).toDouble();
+    }
+  }
+
+  final recorder = PictureRecorder();
+  final canvas = Canvas(
+    recorder,
+    Rect.fromLTWH(0, 0, targetWidth.toDouble(), targetHeight.toDouble()),
+  );
+  // White background for thermal printing
+  canvas.drawRect(
+    Rect.fromLTWH(0, 0, targetWidth.toDouble(), targetHeight.toDouble()),
+    Paint()..color = const Color(0xFFFFFFFF),
+  );
+
+  canvas.save();
+  canvas.translate(dx + scaledWidth / 2.0, dy + scaledHeight / 2.0);
+  if (isLandscape) {
+    // Rotate 90 degrees clockwise to lay landscape content along the tape/page
+    canvas.rotate(1.5707963267948966);
+    canvas.drawImageRect(
+      sourceImage,
+      Rect.fromLTWH(0, 0, srcWidth.toDouble(), srcHeight.toDouble()),
+      Rect.fromCenter(
+        center: Offset.zero,
+        width: scaledHeight.toDouble(),
+        height: scaledWidth.toDouble(),
+      ),
+      Paint()..filterQuality = FilterQuality.high,
+    );
+  } else {
+    canvas.drawImageRect(
+      sourceImage,
+      Rect.fromLTWH(0, 0, srcWidth.toDouble(), srcHeight.toDouble()),
+      Rect.fromCenter(
+        center: Offset.zero,
+        width: scaledWidth.toDouble(),
+        height: scaledHeight.toDouble(),
+      ),
+      Paint()..filterQuality = FilterQuality.high,
+    );
+  }
+  canvas.restore();
+
+  final rendered = await recorder.endRecording().toImage(
+    targetWidth,
+    targetHeight,
+  );
+  final byteData = await rendered.toByteData(format: ImageByteFormat.rawRgba);
+  if (byteData == null) return null;
+
+  return native.DecodedRgbaImage(
+    rgbaPixels: byteData.buffer.asUint8List(
+      byteData.offsetInBytes,
+      byteData.lengthInBytes,
+    ),
+    width: targetWidth,
+    height: targetHeight,
+  );
+}
+
+ErrorCode _missingTransportErrorCode(PrinterInfo info) {
+  if (info.port == Port.NET && info.ipAddress.trim().isEmpty) {
+    return ErrorCode.ERROR_NO_ADDRESS;
+  }
+  if (info.port == Port.BLUETOOTH &&
+      info.macAddress.trim().isEmpty &&
+      info.getLastConnectedAddress().trim().isEmpty) {
+    return ErrorCode.ERROR_NO_ADDRESS;
+  }
+  if (info.port == Port.BLE &&
+      info.getLocalName().trim().isEmpty &&
+      info.macAddress.trim().isEmpty &&
+      info.getLastConnectedAddress().trim().isEmpty) {
+    return ErrorCode.ERROR_NO_ADDRESS;
+  }
+  if (info.port == Port.FILE &&
+      info.savePrnPath.trim().isEmpty &&
+      info.workPath.trim().isEmpty) {
+    return ErrorCode.ERROR_WORKPATH_NOT_SET;
+  }
+  return ErrorCode.ERROR_BROTHER_PRINTER_NOT_FOUND;
+}
+
+ErrorCode _toAnotherBrotherErrorCode(int nativeErrorCode) {
+  return ErrorCode.valueFromID(nativeErrorCode);
+}
+
+PrinterStatus _toAnotherBrotherPrinterStatus(
+  native.PrintJobResult result,
+  PrinterInfo info,
+) {
+  final nativeStatus = result.status;
+  final errorCode = result.isSuccess
+      ? ErrorCode.ERROR_NONE
+      : _toAnotherBrotherErrorCode(result.errorCode);
+
+  if (nativeStatus == null) {
+    return PrinterStatus(errorCode: errorCode);
+  }
+
+  final battery = nativeStatus.battery;
+  final isAcConnected = battery.batteryState == 1
+      ? BatteryTernary.Yes
+      : BatteryTernary.No;
+  final isBatteryMounted = battery.rawLevel == 0xFF
+      ? BatteryTernary.No
+      : BatteryTernary.Yes;
+
+  return PrinterStatus(
+    statusBytes: nativeStatus.rawBytes,
+    errorCode: errorCode,
+    labelId: info.labelNameIndex >= 0
+        ? info.printerModel.getLabelID(info.labelNameIndex)
+        : -1,
+    labelType: nativeStatus.mediaType,
+    isACConnected: isAcConnected,
+    isBatteryMounted: isBatteryMounted,
+    batteryLevel: battery.transformedLevel1,
+    batteryResidualQuantityLevel: battery.rawLevel,
+    maxOfBatteryResidualQuantityLevel: 4,
+  );
+}
+
+Future<native.PrinterTransport?> _createNativeTransport(
+  PrinterInfo info, {
+  required int modelId,
+  required native.PrintSettings settings,
+}) async {
+  final connectTimeoutSec = info.timeout.connectionWaitMSec > 0
+      ? ((info.timeout.connectionWaitMSec / 1000).ceil().clamp(2, 30))
+      : 5;
+  final connectTimeout = Duration(seconds: connectTimeoutSec);
+
+  if (info.port == Port.NET) {
+    final host = info.ipAddress.trim();
+    if (host.isEmpty) return null;
+    final paper = _resolveEffectivePaperProfile(settings);
+    return _NativeWifiPrinterTransport(
+      host: host,
+      port: 9100,
+      connectTimeout: connectTimeout,
+      fallbackReadyStatus: _buildFallbackReadyStatusPacket(
+        modelId: modelId,
+        paper: paper,
+        twoColorRedBlack: settings.twoColorRedBlack,
+      ),
+    );
+  }
+
+  if (info.port == Port.BLUETOOTH) {
+    final mac = info.macAddress.trim().isNotEmpty
+        ? info.macAddress.trim()
+        : info.getLastConnectedAddress().trim();
+    if (mac.isEmpty) return null;
+    if (Platform.isLinux) {
+      return native.SerialStreamPrinterTransport(
+        endpoint: _LinuxRfcommEndpointDelegate(macAddress: mac),
+      );
+    }
+    return native.SerialStreamPrinterTransport(
+      endpoint: _MethodChannelRfcommEndpointDelegate(
+        channel: Printer._channel,
+        printInfo: info,
+      ),
+    );
+  }
+
+  if (info.port == Port.BLE) {
+    final localName = info.getLocalName().trim();
+    final mac = info.macAddress.trim().isNotEmpty
+        ? info.macAddress.trim()
+        : info.getLastConnectedAddress().trim();
+    if (localName.isEmpty && mac.isEmpty) return null;
+
+    if (Platform.isLinux) {
+      return native.BlePrinterTransport(
+        device: _LinuxBleGattDeviceDelegate(
+          macAddress: mac,
+          localName: localName.isNotEmpty ? localName : null,
+        ),
+        mtuChunkSize: 500,
+      );
+    }
+
+    return native.BlePrinterTransport(
+      device: _FlutterBluePlusBleGattDelegate(
+        localName: localName,
+        remoteId: mac,
+        connectTimeout: connectTimeout,
+      ),
+    );
+  }
+
+  if (info.port == Port.USB) {
+    if (Platform.isLinux) {
+      final usbDevice = await _LinuxUsbDeviceDelegate.discoverFirstBrotherUsb();
+      if (usbDevice == null) return null;
+      return native.UsbPrinterTransport(device: usbDevice);
+    }
+    return null;
+  }
+
+  if (info.port == Port.FILE) {
+    final outPath = info.savePrnPath.trim().isNotEmpty
+        ? info.savePrnPath.trim()
+        : (info.workPath.trim().isNotEmpty
+              ? '${info.workPath.trim()}/output.prn'
+              : '');
+    if (outPath.isEmpty) return null;
+    final paper = _resolveEffectivePaperProfile(settings);
+    return _FilePrinterTransport(
+      filePath: outPath,
+      overwrite: info.overwrite,
+      readyStatusPacket: _buildFallbackReadyStatusPacket(
+        modelId: modelId,
+        paper: paper,
+        twoColorRedBlack: settings.twoColorRedBlack,
+      ),
+    );
+  }
+
+  return null;
+}
+
+Uint8List _buildFallbackReadyStatusPacket({
+  required int modelId,
+  required native.PaperProfile paper,
+  bool twoColorRedBlack = false,
+}) {
+  final codes = _statusSeriesAndModelBytesForModelId(modelId);
+  final pkt = Uint8List(32)
+    ..[0] = 0x80
+    ..[1] = 0x20
+    ..[2] = 0x42 // 'B'
+    ..[3] = codes.seriesByte
+    ..[4] = codes.modelByte
+    ..[9] = 0x04
+    ..[10] = paper.escIzWidthMm & 0xFF
+    ..[11] = twoColorRedBlack ? 0x81 : (paper.mediaTypeByte & 0xFF)
+    ..[17] = paper.physicalLengthMm & 0xFF
+    ..[18] = 0x00
+    ..[25] = twoColorRedBlack ? 0x81 : 0x01;
+  if (paper.paperId >= 29 && paper.paperId <= 36) {
+    // PVC tube ready indicators
+    pkt[27] = 1;
+    pkt[28] = 1;
+    pkt[29] = 3;
+  }
+  return pkt;
+}
+
+({int seriesByte, int modelByte}) _statusSeriesAndModelBytesForModelId(
+  int modelId,
+) {
+  final ptIdx = native.ModelRegistry.ptModelTable.indexOf(modelId);
+  if (ptIdx >= 0) {
+    return (seriesByte: 0x30, modelByte: (ptIdx - 0x9A) & 0xFF);
+  }
+  final mwIdx = native.ModelRegistry.mwModelTable.indexOf(modelId);
+  if (mwIdx >= 0) {
+    return (seriesByte: 0x32, modelByte: (mwIdx + 0x33) & 0xFF);
+  }
+  final qlIdx = native.ModelRegistry.qlModelTable.indexOf(modelId);
+  if (qlIdx >= 0) {
+    if (modelId == 54) {
+      // QL-1100 shares QL-1110NWB series/model fallback if queried over network/file
+      return (seriesByte: 0x34, modelByte: 0x44);
+    }
+    return (seriesByte: 0x34, modelByte: (qlIdx + 0x33) & 0xFF);
+  }
+  final tdIdx = native.ModelRegistry.tdModelTable.indexOf(modelId);
+  if (tdIdx >= 0) {
+    return (seriesByte: 0x35, modelByte: (tdIdx + 0x31) & 0xFF);
+  }
+  final pjIdx = native.ModelRegistry.pjModelTable.indexOf(modelId);
+  if (pjIdx >= 0) {
+    return (seriesByte: 0x36, modelByte: (pjIdx + 0x35) & 0xFF);
+  }
+  final rjIdx = native.ModelRegistry.rjModelTable.indexOf(modelId);
+  if (rjIdx >= 0) {
+    return (seriesByte: 0x37, modelByte: (rjIdx + 0x31) & 0xFF);
+  }
+  final info = native.ModelRegistry.byId(modelId);
+  return (seriesByte: info.series.seriesByte, modelByte: 0x33);
+}
+
+/// Wi-Fi / Network transport combining raw TCP port 9100 for raster data with
+/// SNMPv1 UDP port 161 status queries (`OID 1.3.6.1.4.1.2435.3.3.9.1.6.1.0`),
+/// matching `WifiConnection` and `PrintStatusManager::getStatus`.
+class _NativeWifiPrinterTransport implements native.PrinterTransport {
+  static const String _statusOid = '1.3.6.1.4.1.2435.3.3.9.1.6.1.0';
+
+  final String host;
+  final int port;
+  final Uint8List fallbackReadyStatus;
+  final native.TcpPrinterTransport _tcpTransport;
+  final StreamController<Uint8List> _readController =
+      StreamController<Uint8List>.broadcast();
+  final List<int> _pendingBuffer = <int>[];
+  StreamSubscription<Uint8List>? _tcpSub;
+
+  _NativeWifiPrinterTransport({
+    required this.host,
+    this.port = 9100,
+    required this.fallbackReadyStatus,
+    Duration connectTimeout = const Duration(seconds: 5),
+  }) : _tcpTransport = native.TcpPrinterTransport(
+         host: host,
+         port: port,
+         timeout: connectTimeout,
+       );
+
+  @override
+  bool get isConnected => _tcpTransport.isConnected;
+
+  @override
+  Stream<Uint8List> get readStream => _readController.stream;
+
+  void _enqueueInbound(Uint8List chunk) {
+    final copy = Uint8List.fromList(chunk);
+    _pendingBuffer.addAll(copy);
+    if (!_readController.isClosed) {
+      _readController.add(copy);
+    }
+  }
+
+  @override
+  Future<void> connect() async {
+    await _tcpTransport.connect();
+    await _tcpSub?.cancel();
+    _tcpSub = _tcpTransport.readStream.listen(_enqueueInbound);
+  }
+
+  @override
+  Future<void> disconnect() async {
+    await _tcpSub?.cancel();
+    _tcpSub = null;
+    await _tcpTransport.disconnect();
+  }
+
+  @override
+  Future<void> write(Uint8List data) async {
+    final isStatusInquiry =
+        data.length == 3 &&
+        data[0] == 0x1B &&
+        data[1] == 0x69 &&
+        data[2] == 0x53;
+
+    if (isStatusInquiry) {
+      final snmpStatus = await _querySnmpPrinterStatus(host);
+      _enqueueInbound(snmpStatus ?? fallbackReadyStatus);
+      return;
+    }
+
+    await _tcpTransport.write(data);
+  }
+
+  static Future<Uint8List?> _querySnmpPrinterStatus(
+    String ipAddress, {
+    Duration timeout = const Duration(milliseconds: 1200),
+  }) async {
+    RawDatagramSocket? socket;
+    try {
+      final targetAddr = InternetAddress.tryParse(ipAddress);
+      if (targetAddr == null) return null;
+
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final completer = Completer<Uint8List?>();
+      final reqPacket = native.SnmpPrinterClient.buildSnmpGetRequest(
+        const <String>[_statusOid],
+        requestId: DateTime.now().millisecondsSinceEpoch & 0x7FFFFFFF,
+      );
+
+      socket.listen((RawSocketEvent event) {
+        if (event == RawSocketEvent.read) {
+          final dg = socket?.receive();
+          if (dg == null) return;
+          final rawStatus = _extractOctetStringFromSnmpResponse(dg.data);
+          if (rawStatus != null &&
+              rawStatus.length >= 32 &&
+              !completer.isCompleted) {
+            completer.complete(Uint8List.fromList(rawStatus.sublist(0, 32)));
+          }
+        }
+      });
+
+      socket.send(reqPacket, targetAddr, 161);
+      return await completer.future.timeout(timeout, onTimeout: () => null);
+    } catch (_) {
+      return null;
+    } finally {
+      socket?.close();
+    }
+  }
+
+  static Uint8List? _extractOctetStringFromSnmpResponse(Uint8List packet) {
+    // Locate 32-byte Brother status header (80 20 42) inside SNMP GetResponse
+    for (int i = 0; i <= packet.length - 32; i++) {
+      if (packet[i] == 0x80 &&
+          packet[i + 1] == 0x20 &&
+          packet[i + 2] == 0x42) {
+        return Uint8List.sublistView(packet, i, i + 32);
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<Uint8List> readExact(
+    int count, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (count <= 0) return Uint8List(0);
+    if (_pendingBuffer.length >= count) {
+      final result = Uint8List.fromList(_pendingBuffer.sublist(0, count));
+      _pendingBuffer.removeRange(0, count);
+      return result;
+    }
+
+    final completer = Completer<Uint8List>();
+    late StreamSubscription<Uint8List> sub;
+
+    sub = readStream.listen(
+      (_) {
+        if (_pendingBuffer.length >= count && !completer.isCompleted) {
+          sub.cancel();
+          final result = Uint8List.fromList(_pendingBuffer.sublist(0, count));
+          _pendingBuffer.removeRange(0, count);
+          completer.complete(result);
+        }
+      },
+      onError: (Object e, StackTrace st) {
+        if (!completer.isCompleted) {
+          sub.cancel();
+          completer.completeError(e, st);
+        }
+      },
+    );
+
+    return completer.future.timeout(
+      timeout,
+      onTimeout: () {
+        sub.cancel();
+        throw TimeoutException(
+          'Timed out waiting for $count bytes from Wi-Fi printer $host:$port',
+          timeout,
+        );
+      },
+    );
+  }
+}
+
+/// File output transport (`Port.FILE`) writing generated PRN bytes to disk.
+class _FilePrinterTransport implements native.PrinterTransport {
+  final String filePath;
+  final bool overwrite;
+  final Uint8List readyStatusPacket;
+  final BytesBuilder _buffer = BytesBuilder(copy: false);
+  final StreamController<Uint8List> _readController =
+      StreamController<Uint8List>.broadcast();
+  final List<int> _pendingIncoming = <int>[];
+  bool _connected = false;
+
+  _FilePrinterTransport({
+    required this.filePath,
+    required this.overwrite,
+    required this.readyStatusPacket,
+  });
+
+  @override
+  bool get isConnected => _connected;
+
+  @override
+  Stream<Uint8List> get readStream => _readController.stream;
+
+  @override
+  Future<void> connect() async {
+    _buffer.clear();
+    _connected = true;
+  }
+
+  @override
+  Future<void> write(Uint8List data) async {
+    if (!_connected) {
+      throw StateError('File transport is not connected');
+    }
+    if (data.length == 3 &&
+        data[0] == 0x1B &&
+        data[1] == 0x69 &&
+        data[2] == 0x53) {
+      _pendingIncoming.addAll(readyStatusPacket);
+      _readController.add(readyStatusPacket);
+      return;
+    }
+    _buffer.add(data);
+  }
+
+  @override
+  Future<Uint8List> readExact(
+    int count, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (count <= 0) return Uint8List(0);
+    if (_pendingIncoming.length >= count) {
+      final res = Uint8List.fromList(_pendingIncoming.sublist(0, count));
+      _pendingIncoming.removeRange(0, count);
+      return res;
+    }
+    return readyStatusPacket;
+  }
+
+  @override
+  Future<void> disconnect() async {
+    if (_connected) {
+      final bytes = _buffer.takeBytes();
+      if (bytes.isNotEmpty) {
+        final file = File(filePath);
+        await file.parent.create(recursive: true);
+        await file.writeAsBytes(
+          bytes,
+          mode: overwrite ? FileMode.write : FileMode.append,
+        );
+      }
+    }
+    _connected = false;
+  }
+}
+
+/// Cross-platform BLE GATT delegate powered by `flutter_blue_plus`.
+class _FlutterBluePlusBleGattDelegate extends native.BleGattDeviceDelegate {
+  final String localName;
+  final String remoteId;
+  final Duration connectTimeout;
+
+  BluetoothDevice? _device;
+  BluetoothCharacteristic? _readChar;
+  BluetoothCharacteristic? _writeChar;
+  StreamSubscription<List<int>>? _charSub;
+  final StreamController<Uint8List> _valueController =
+      StreamController<Uint8List>.broadcast();
+  bool _connected = false;
+
+  _FlutterBluePlusBleGattDelegate({
+    required this.localName,
+    required this.remoteId,
+    this.connectTimeout = const Duration(seconds: 5),
+  });
+
+  @override
+  bool get isConnected => _connected && _writeChar != null;
+
+  @override
+  Stream<Uint8List> get characteristicValueStream => _valueController.stream;
+
+  @override
+  Future<void> connect() async {
+    BluetoothDevice? targetDevice;
+
+    if (remoteId.isNotEmpty) {
+      targetDevice = BluetoothDevice.fromId(remoteId);
+    } else {
+      final serviceGuid = Guid(
+        native.BleGattDeviceDelegate.brotherServiceUuid,
+      );
+      await FlutterBluePlus.startScan(
+        withServices: <Guid>[serviceGuid],
+        timeout: connectTimeout,
+      );
+      await for (final results in FlutterBluePlus.scanResults) {
+        for (final r in results) {
+          if (localName.isEmpty ||
+              r.device.platformName == localName ||
+              r.advertisementData.advName == localName) {
+            targetDevice = r.device;
+            break;
+          }
+        }
+        if (targetDevice != null) break;
+      }
+      await FlutterBluePlus.stopScan();
+    }
+
+    if (targetDevice == null) {
+      throw StateError('BLE printer not found ($localName / $remoteId)');
+    }
+
+    _device = targetDevice;
+    await targetDevice.connect(
+      timeout: connectTimeout,
+      license: License.nonprofit,
+    );
+    final services = await targetDevice.discoverServices();
+    for (final service in services) {
+      if (service.uuid.toString().toLowerCase() ==
+          native.BleGattDeviceDelegate.brotherServiceUuid) {
+        for (final c in service.characteristics) {
+          final uuid = c.uuid.toString().toLowerCase();
+          if (uuid ==
+              native.BleGattDeviceDelegate.brotherReadCharacteristicUuid) {
+            _readChar = c;
+          } else if (uuid ==
+              native.BleGattDeviceDelegate.brotherWriteCharacteristicUuid) {
+            _writeChar = c;
+          }
+        }
+      }
+    }
+
+    if (_writeChar == null) {
+      await targetDevice.disconnect();
+      throw StateError('Brother BLE write characteristic not found');
+    }
+
+    if (_readChar != null) {
+      try {
+        await _readChar!.setNotifyValue(true);
+      } catch (_) {}
+      _charSub = _readChar!.onValueReceived.listen((List<int> data) {
+        if (data.isNotEmpty) {
+          _valueController.add(Uint8List.fromList(data));
+        }
+      });
+    }
+
+    _connected = true;
+  }
+
+  @override
+  Future<void> writeCharacteristic(
+    Uint8List chunk, {
+    bool withoutResponse = true,
+  }) async {
+    final writeChar = _writeChar;
+    if (!_connected || writeChar == null) {
+      throw StateError('BLE transport is not connected');
+    }
+    await writeChar.write(
+      chunk,
+      withoutResponse:
+          withoutResponse && writeChar.properties.writeWithoutResponse,
+    );
+  }
+
+  @override
+  Future<Uint8List> readCharacteristic({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final readChar = _readChar;
+    if (!_connected || readChar == null || !readChar.properties.read) {
+      return Uint8List(0);
+    }
+    try {
+      final bytes = await readChar.read().timeout(timeout);
+      return Uint8List.fromList(bytes);
+    } catch (_) {
+      return Uint8List(0);
+    }
+  }
+
+  @override
+  Future<void> disconnect() async {
+    _connected = false;
+    await _charSub?.cancel();
+    _charSub = null;
+    try {
+      await _device?.disconnect();
+    } catch (_) {}
+    _device = null;
+    _readChar = null;
+    _writeChar = null;
+  }
+}
+
+/// Fallback RFCOMM stream endpoint delegate for non-Linux platforms via MethodChannel.
+class _MethodChannelRfcommEndpointDelegate
+    implements native.StreamEndpointDelegate {
+  final MethodChannel channel;
+  final PrinterInfo printInfo;
+  final StreamController<Uint8List> _inputController =
+      StreamController<Uint8List>.broadcast();
+  bool _isOpen = false;
+
+  _MethodChannelRfcommEndpointDelegate({
+    required this.channel,
+    required this.printInfo,
+  });
+
+  @override
+  bool get isOpen => _isOpen;
+
+  @override
+  Stream<Uint8List> get inputStream => _inputController.stream;
+
+  @override
+  Future<void> open() async {
+    _isOpen = true;
+  }
+
+  @override
+  Future<void> writeBytes(Uint8List bytes) async {
+    if (!_isOpen) {
+      throw StateError('RFCOMM endpoint is not open');
+    }
+    if (bytes.length == 3 &&
+        bytes[0] == 0x1B &&
+        bytes[1] == 0x69 &&
+        bytes[2] == 0x53) {
+      final modelId = _toNativeModelId(printInfo.printerModel);
+      final paperId = _resolveNativePaperId(printInfo, modelId: modelId);
+      final paper = native.PaperDatabase.getLabelParam(
+        modelId,
+        paperId: paperId,
+      );
+      _inputController.add(
+        _buildFallbackReadyStatusPacket(modelId: modelId, paper: paper),
+      );
+      return;
+    }
+    await channel.invokeMethod('sendBinary', <String, dynamic>{
+      'printerId': DateTime.now().millisecondsSinceEpoch.toString(),
+      'printInfo': printInfo.toMap(),
+      'data': bytes,
+    });
+  }
+
+  @override
+  Future<void> close() async {
+    _isOpen = false;
+  }
+}
+
+// =============================================================================
+// Linux FFI & BlueZ D-Bus Transport Delegates (RFCOMM, BLE GATT, USB Bulk)
+// =============================================================================
+
+final class _SockAddrRc extends ffi.Struct {
+  @ffi.Uint16()
+  external int rcFamily;
+
+  @ffi.Uint8()
+  external int b0;
+  @ffi.Uint8()
+  external int b1;
+  @ffi.Uint8()
+  external int b2;
+  @ffi.Uint8()
+  external int b3;
+  @ffi.Uint8()
+  external int b4;
+  @ffi.Uint8()
+  external int b5;
+
+  @ffi.Uint8()
+  external int rcChannel;
+
+  @ffi.Uint8()
+  external int pad;
+}
+
+final class _PollFd extends ffi.Struct {
+  @ffi.Int32()
+  external int fd;
+
+  @ffi.Int16()
+  external int events;
+
+  @ffi.Int16()
+  external int revents;
+}
+
+final class _UsbDevFsBulkTransfer extends ffi.Struct {
+  @ffi.Uint32()
+  external int ep;
+
+  @ffi.Uint32()
+  external int len;
+
+  @ffi.Uint32()
+  external int timeout;
+
+  @ffi.Uint32()
+  external int pad;
+
+  external ffi.Pointer<ffi.Uint8> data;
+}
+
+final class _UsbDevFsSetInterface extends ffi.Struct {
+  @ffi.Uint32()
+  external int interfaceNum;
+
+  @ffi.Uint32()
+  external int altsetting;
+}
+
+final class _UsbDevFsIoctl extends ffi.Struct {
+  @ffi.Int32()
+  external int ifno;
+
+  @ffi.Int32()
+  external int ioctlCode;
+
+  external ffi.Pointer<ffi.Void> data;
+}
+
+typedef _SocketC =
+    ffi.Int32 Function(ffi.Int32 domain, ffi.Int32 type, ffi.Int32 protocol);
+typedef _SocketDart = int Function(int domain, int type, int protocol);
+
+typedef _ConnectC =
+    ffi.Int32 Function(
+      ffi.Int32 fd,
+      ffi.Pointer<_SockAddrRc> addr,
+      ffi.Uint32 len,
+    );
+typedef _ConnectDart =
+    int Function(int fd, ffi.Pointer<_SockAddrRc> addr, int len);
+
+typedef _OpenC =
+    ffi.Int32 Function(ffi.Pointer<ffi.Uint8> pathname, ffi.Int32 flags);
+typedef _OpenDart = int Function(ffi.Pointer<ffi.Uint8> pathname, int flags);
+
+typedef _IoctlC =
+    ffi.Int32 Function(
+      ffi.Int32 fd,
+      ffi.Uint64 request,
+      ffi.Pointer<ffi.Void> arg,
+    );
+typedef _IoctlDart =
+    int Function(int fd, int request, ffi.Pointer<ffi.Void> arg);
+
+typedef _PollC =
+    ffi.Int32 Function(
+      ffi.Pointer<_PollFd> fds,
+      ffi.Uint64 nfds,
+      ffi.Int32 timeout,
+    );
+typedef _PollDart =
+    int Function(ffi.Pointer<_PollFd> fds, int nfds, int timeout);
+
+typedef _GetSockOptC =
+    ffi.Int32 Function(
+      ffi.Int32 fd,
+      ffi.Int32 level,
+      ffi.Int32 optname,
+      ffi.Pointer<ffi.Int32> optval,
+      ffi.Pointer<ffi.Uint32> optlen,
+    );
+typedef _GetSockOptDart =
+    int Function(
+      int fd,
+      int level,
+      int optname,
+      ffi.Pointer<ffi.Int32> optval,
+      ffi.Pointer<ffi.Uint32> optlen,
+    );
+
+typedef _WriteC =
+    ffi.IntPtr Function(
+      ffi.Int32 fd,
+      ffi.Pointer<ffi.Uint8> buf,
+      ffi.IntPtr count,
+    );
+typedef _WriteDart =
+    int Function(int fd, ffi.Pointer<ffi.Uint8> buf, int count);
+
+typedef _ReadC =
+    ffi.IntPtr Function(
+      ffi.Int32 fd,
+      ffi.Pointer<ffi.Uint8> buf,
+      ffi.IntPtr count,
+    );
+typedef _ReadDart = int Function(int fd, ffi.Pointer<ffi.Uint8> buf, int count);
+
+typedef _FcntlC =
+    ffi.Int32 Function(ffi.Int32 fd, ffi.Int32 cmd, ffi.Int32 arg);
+typedef _FcntlDart = int Function(int fd, int cmd, int arg);
+
+typedef _CloseC = ffi.Int32 Function(ffi.Int32 fd);
+typedef _CloseDart = int Function(int fd);
+
+typedef _ErrnoLocationC = ffi.Pointer<ffi.Int32> Function();
+typedef _ErrnoLocationDart = ffi.Pointer<ffi.Int32> Function();
+
+typedef _StrerrorC = ffi.Pointer<ffi.Char> Function(ffi.Int32 errnum);
+typedef _StrerrorDart = ffi.Pointer<ffi.Char> Function(int errnum);
+
+typedef _MallocC = ffi.Pointer<ffi.Void> Function(ffi.IntPtr size);
+typedef _MallocDart = ffi.Pointer<ffi.Void> Function(int size);
+
+typedef _FreeC = ffi.Void Function(ffi.Pointer<ffi.Void> ptr);
+typedef _FreeDart = void Function(ffi.Pointer<ffi.Void> ptr);
+
+/// Linux RFCOMM Serial Stream Delegate via Direct Linux `AF_BLUETOOTH` (`BTPROTO_RFCOMM`)
+/// Kernel Socket (`libc.so.6` `socket` / `connect` / `read` / `write`).
+class _LinuxRfcommEndpointDelegate implements native.StreamEndpointDelegate {
+  static const int _afBluetooth = 31;
+  static const int _sockStream = 1;
+  static const int _btprotoRfcomm = 3;
+  static const int _fGetFl = 3;
+  static const int _fSetFl = 4;
+  static const int _oNonblock = 0x800;
+  static const int _eIntr = 4;
+  static const int _eAgain = 11;
+  static const int _eInProgress = 115;
+  static const int _eAlready = 114;
+  static const int _solSocket = 1;
+  static const int _soError = 4;
+  static const int _pollOut = 0x0004;
+  static const int _pollErr = 0x0008;
+  static const int _pollHup = 0x0010;
+
+  final String macAddress;
+
+  static final ffi.DynamicLibrary _libc = ffi.DynamicLibrary.process();
+  static final _SocketDart _socket = _libc
+      .lookupFunction<_SocketC, _SocketDart>('socket');
+  static final _ConnectDart _connect = _libc
+      .lookupFunction<_ConnectC, _ConnectDart>('connect');
+  static final _PollDart _poll = _libc.lookupFunction<_PollC, _PollDart>(
+    'poll',
+  );
+  static final _GetSockOptDart _getsockopt = _libc
+      .lookupFunction<_GetSockOptC, _GetSockOptDart>('getsockopt');
+  static final _WriteDart _write = _libc.lookupFunction<_WriteC, _WriteDart>(
+    'write',
+  );
+  static final _ReadDart _read = _libc.lookupFunction<_ReadC, _ReadDart>(
+    'read',
+  );
+  static final _FcntlDart _fcntl = _libc.lookupFunction<_FcntlC, _FcntlDart>(
+    'fcntl',
+  );
+  static final _CloseDart _close = _libc.lookupFunction<_CloseC, _CloseDart>(
+    'close',
+  );
+  static final _ErrnoLocationDart _errnoLocation = _libc
+      .lookupFunction<_ErrnoLocationC, _ErrnoLocationDart>('__errno_location');
+  static final _StrerrorDart _strerror = _libc
+      .lookupFunction<_StrerrorC, _StrerrorDart>('strerror');
+  static final _MallocDart _malloc = _libc
+      .lookupFunction<_MallocC, _MallocDart>('malloc');
+  static final _FreeDart _free = _libc.lookupFunction<_FreeC, _FreeDart>(
+    'free',
+  );
+
+  int _fd = -1;
+  Timer? _pollTimer;
+  final StreamController<Uint8List> _inputController =
+      StreamController<Uint8List>.broadcast();
+  bool _isOpen = false;
+
+  _LinuxRfcommEndpointDelegate({required this.macAddress});
+
+  static int get _errno => _errnoLocation().value;
+
+  static String _errnoMessage(int err) {
+    final ptr = _strerror(err).cast<ffi.Uint8>();
+    if (ptr == ffi.nullptr) return 'errno $err';
+    final bytes = <int>[];
+    for (int i = 0; i < 256; i++) {
+      final b = (ptr + i).value;
+      if (b == 0) break;
+      bytes.add(b);
+    }
+    return '${utf8.decode(bytes, allowMalformed: true)} (errno = $err)';
+  }
+
+  static List<int> _parseBdAddrLittleEndian(String mac) {
+    final parts = mac.split(':');
+    if (parts.length != 6) {
+      throw ArgumentError.value(mac, 'mac', 'Invalid Bluetooth MAC address');
+    }
+    return parts.reversed
+        .map((String hex) => int.parse(hex, radix: 16))
+        .toList();
+  }
+
+  static Future<List<int>> _resolveCandidateChannels(String mac) async {
+    final candidates = <int>[];
+    try {
+      final res = await Process.run('sdptool', <String>[
+        'browse',
+        mac,
+      ]).timeout(const Duration(seconds: 3));
+      if (res.exitCode == 0) {
+        final out = res.stdout.toString();
+        final blocks = out.split(RegExp(r'\n\s*\n'));
+        final channelRegex = RegExp(r'Channel:\s*(\d+)');
+        for (final block in blocks) {
+          if (block.contains('0x1101') ||
+              block.contains('Serial Port') ||
+              block.contains('SPP')) {
+            final m = channelRegex.firstMatch(block);
+            if (m != null) {
+              final ch = int.tryParse(m.group(1)!);
+              if (ch != null &&
+                  ch >= 1 &&
+                  ch <= 30 &&
+                  !candidates.contains(ch)) {
+                candidates.add(ch);
+              }
+            }
+          }
+        }
+        if (candidates.isEmpty) {
+          for (final m in channelRegex.allMatches(out)) {
+            final ch = int.tryParse(m.group(1)!);
+            if (ch != null && ch >= 1 && ch <= 30 && !candidates.contains(ch)) {
+              candidates.add(ch);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    for (final fallback in const <int>[1, 2, 3]) {
+      if (!candidates.contains(fallback)) {
+        candidates.add(fallback);
+      }
+    }
+    return candidates;
+  }
+
+  Future<int> _connectChannel(
+    List<int> bd,
+    int targetChannel, {
+    required Duration timeout,
+  }) async {
+    final fd = _socket(_afBluetooth, _sockStream, _btprotoRfcomm);
+    if (fd < 0) {
+      final err = _errno;
+      throw StateError(
+        'Failed to create AF_BLUETOOTH RFCOMM socket: ${_errnoMessage(err)}',
+      );
+    }
+
+    final flags = _fcntl(fd, _fGetFl, 0);
+    if (flags >= 0) {
+      _fcntl(fd, _fSetFl, flags | _oNonblock);
+    }
+
+    final addrPtr = _malloc(10).cast<_SockAddrRc>();
+    final pollPtr = _malloc(8).cast<_PollFd>();
+    final errValPtr = _malloc(4).cast<ffi.Int32>();
+    final errLenPtr = _malloc(4).cast<ffi.Uint32>();
+    try {
+      addrPtr.ref
+        ..rcFamily = _afBluetooth
+        ..b0 = bd[0]
+        ..b1 = bd[1]
+        ..b2 = bd[2]
+        ..b3 = bd[3]
+        ..b4 = bd[4]
+        ..b5 = bd[5]
+        ..rcChannel = targetChannel
+        ..pad = 0;
+
+      int res;
+      do {
+        res = _connect(fd, addrPtr, 10);
+      } while (res < 0 && _errno == _eIntr);
+
+      if (res < 0) {
+        final err = _errno;
+        if (err != _eInProgress && err != _eAlready && err != _eAgain) {
+          _close(fd);
+          throw StateError(
+            'Failed to initiate RFCOMM connect to $macAddress (channel $targetChannel): '
+            '${_errnoMessage(err)}',
+          );
+        }
+
+        final deadline = DateTime.now().add(timeout);
+        bool connected = false;
+        while (DateTime.now().isBefore(deadline)) {
+          pollPtr.ref
+            ..fd = fd
+            ..events = _pollOut
+            ..revents = 0;
+
+          final pollRes = _poll(pollPtr, 1, 50);
+          if (pollRes < 0) {
+            final pErr = _errno;
+            if (pErr == _eIntr) continue;
+            _close(fd);
+            throw StateError(
+              'RFCOMM poll failed for $macAddress (channel $targetChannel): ${_errnoMessage(pErr)}',
+            );
+          }
+
+          if (pollRes > 0) {
+            errValPtr.value = 0;
+            errLenPtr.value = 4;
+            _getsockopt(fd, _solSocket, _soError, errValPtr, errLenPtr);
+            final soErr = errValPtr.value;
+            if (soErr == 0 &&
+                (pollPtr.ref.revents & (_pollErr | _pollHup)) == 0) {
+              connected = true;
+              break;
+            }
+            if (soErr != 0 &&
+                soErr != _eInProgress &&
+                soErr != _eAlready &&
+                soErr != _eAgain) {
+              _close(fd);
+              throw StateError(
+                'Failed to connect RFCOMM socket to $macAddress (channel $targetChannel): '
+                '${_errnoMessage(soErr)}',
+              );
+            }
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+
+        if (!connected) {
+          _close(fd);
+          throw TimeoutException(
+            'Timed out connecting Bluetooth RFCOMM socket to $macAddress (channel $targetChannel)',
+          );
+        }
+      }
+      return fd;
+    } finally {
+      _free(addrPtr.cast<ffi.Void>());
+      _free(pollPtr.cast<ffi.Void>());
+      _free(errValPtr.cast<ffi.Void>());
+      _free(errLenPtr.cast<ffi.Void>());
+    }
+  }
+
+  @override
+  bool get isOpen => _isOpen && _fd >= 0;
+
+  @override
+  Future<void> open() async {
+    final bd = _parseBdAddrLittleEndian(macAddress);
+    final candidates = await _resolveCandidateChannels(macAddress);
+
+    Object? lastError;
+    int connectedFd = -1;
+    for (int i = 0; i < candidates.length; i++) {
+      final candidate = candidates[i];
+      final perChannelTimeout = i == 0
+          ? const Duration(seconds: 10)
+          : const Duration(seconds: 4);
+      try {
+        connectedFd = await _connectChannel(
+          bd,
+          candidate,
+          timeout: perChannelTimeout,
+        );
+        break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    if (connectedFd < 0) {
+      if (lastError is Exception) throw lastError;
+      if (lastError is Error) throw lastError;
+      throw StateError(
+        'Failed to connect Bluetooth RFCOMM socket to $macAddress on channels $candidates',
+      );
+    }
+
+    _fd = connectedFd;
+    _isOpen = true;
+
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 15), (_) {
+      if (!isOpen) return;
+      final bufPtr = _malloc(512).cast<ffi.Uint8>();
+      try {
+        while (isOpen) {
+          final n = _read(_fd, bufPtr, 512);
+          if (n > 0) {
+            final copy = Uint8List(n);
+            for (int i = 0; i < n; i++) {
+              copy[i] = (bufPtr + i).value;
+            }
+            _inputController.add(copy);
+          } else {
+            break;
+          }
+        }
+      } finally {
+        _free(bufPtr.cast<ffi.Void>());
+      }
+    });
+  }
+
+  @override
+  Future<void> writeBytes(Uint8List bytes) async {
+    if (!isOpen) {
+      throw StateError('Bluetooth RFCOMM socket to $macAddress is not open');
+    }
+    if (bytes.isEmpty) return;
+
+    final bufPtr = _malloc(bytes.length).cast<ffi.Uint8>();
+    try {
+      for (int i = 0; i < bytes.length; i++) {
+        (bufPtr + i).value = bytes[i];
+      }
+      int written = 0;
+      while (written < bytes.length) {
+        final n = _write(_fd, bufPtr + written, bytes.length - written);
+        if (n > 0) {
+          written += n;
+        } else {
+          final err = _errno;
+          if (err == _eIntr) {
+            continue;
+          }
+          if (err == _eAgain) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            continue;
+          }
+          throw StateError(
+            'RFCOMM write failed to $macAddress: ${_errnoMessage(err)}',
+          );
+        }
+      }
+    } finally {
+      _free(bufPtr.cast<ffi.Void>());
+    }
+  }
+
+  @override
+  Stream<Uint8List> get inputStream => _inputController.stream;
+
+  @override
+  Future<void> close() async {
+    _isOpen = false;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (_fd >= 0) {
+      _close(_fd);
+      _fd = -1;
+    }
+  }
+}
+
+/// Linux BlueZ D-Bus BLE GATT Device Delegate (`org.bluez.GattCharacteristic1`).
+class _LinuxBleGattDeviceDelegate extends native.BleGattDeviceDelegate {
+  final String macAddress;
+  final String? localName;
+
+  Process? _agentProcess;
+  StreamSubscription<String>? _agentOutSub;
+  final StreamController<Uint8List> _notifyController =
+      StreamController<Uint8List>.broadcast();
+  bool _isConnected = false;
+  String? _resolvedDevicePath;
+  String? _readCharPath;
+  String? _writeCharPath;
+
+  _LinuxBleGattDeviceDelegate({required this.macAddress, this.localName});
+
+  @override
+  bool get isConnected =>
+      _isConnected && _readCharPath != null && _writeCharPath != null;
+
+  @override
+  Future<void> connect() async {
+    await _startPairingAgent();
+
+    final candidates = await _resolveCandidateMacs();
+    await _discoverBrotherGattPaths(candidates);
+    if (_resolvedDevicePath != null &&
+        _readCharPath != null &&
+        _writeCharPath != null) {
+      await _ensureDevicePathConnected(_resolvedDevicePath!);
+      _isConnected = true;
+      return;
+    }
+
+    for (final mac in candidates) {
+      await Process.run('bluetoothctl', <String>['connect', mac]);
+      final deadline = DateTime.now().add(const Duration(seconds: 6));
+      while (DateTime.now().isBefore(deadline)) {
+        await _discoverBrotherGattPaths(candidates);
+        if (_readCharPath != null && _writeCharPath != null) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      if (_readCharPath != null && _writeCharPath != null) {
+        break;
+      }
+    }
+
+    if (_readCharPath == null || _writeCharPath == null) {
+      await _stopPairingAgent();
+      throw StateError(
+        'Could not resolve Brother BLE GATT characteristics for ${localName ?? macAddress}',
+      );
+    }
+
+    _isConnected = true;
+  }
+
+  Future<List<String>> _resolveCandidateMacs() async {
+    final result = <String>[];
+    if (macAddress.trim().isNotEmpty) {
+      result.add(macAddress.trim().toUpperCase());
+    }
+    try {
+      final res = await Process.run('bluetoothctl', const <String>['devices']);
+      if (res.exitCode == 0) {
+        final lines = const LineSplitter().convert(res.stdout.toString());
+        final regex = RegExp(r'^Device\s+([0-9A-Fa-f:]{17})\s+(.+)$');
+        for (final line in lines) {
+          final m = regex.firstMatch(line.trim());
+          if (m != null) {
+            final mac = m.group(1)!.toUpperCase();
+            final name = m.group(2)!.trim();
+            if (localName != null &&
+                localName!.isNotEmpty &&
+                name.toUpperCase().contains(localName!.toUpperCase()) &&
+                !result.contains(mac)) {
+              result.add(mac);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return result;
+  }
+
+  Future<void> _startPairingAgent() async {
+    if (_agentProcess != null) return;
+    try {
+      _agentProcess = await Process.start('bluetoothctl', const <String>[]);
+      _agentOutSub = _agentProcess!.stdout.transform(utf8.decoder).listen((
+        String chunk,
+      ) {
+        if (chunk.contains('(yes/no):') ||
+            chunk.contains('Request confirmation') ||
+            chunk.contains('Authorize service')) {
+          _agentProcess?.stdin.writeln('yes');
+        }
+      });
+      _agentProcess!.stdin.writeln('agent DisplayYesNo');
+      _agentProcess!.stdin.writeln('default-agent');
+    } catch (_) {}
+  }
+
+  Future<void> _stopPairingAgent() async {
+    await _agentOutSub?.cancel();
+    _agentOutSub = null;
+    if (_agentProcess != null) {
+      try {
+        _agentProcess!.stdin.writeln('quit');
+      } catch (_) {}
+      _agentProcess!.kill();
+      _agentProcess = null;
+    }
+  }
+
+  static String _macToDbusDevSuffix(String mac) =>
+      'dev_${mac.toUpperCase().replaceAll(':', '_')}';
+
+  Future<bool> _isDevicePathConnected(String? devPath) async {
+    if (devPath == null) return false;
+    try {
+      final res = await Process.run('busctl', <String>[
+        'get-property',
+        'org.bluez',
+        devPath,
+        'org.bluez.Device1',
+        'Connected',
+      ]);
+      return res.exitCode == 0 && res.stdout.toString().trim() == 'b true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _ensureDevicePathConnected(String devPath) async {
+    if (await _isDevicePathConnected(devPath)) return;
+    final match = RegExp(r'dev_([0-9A-Fa-f_]{17})$').firstMatch(devPath);
+    if (match != null) {
+      final resolvedMac = match.group(1)!.replaceAll('_', ':');
+      await Process.run('bluetoothctl', <String>['connect', resolvedMac]);
+    }
+  }
+
+  Future<void> _discoverBrotherGattPaths(List<String> candidateMacs) async {
+    try {
+      final treeRes = await Process.run('busctl', <String>[
+        'tree',
+        '--list',
+        'org.bluez',
+      ]);
+      if (treeRes.exitCode != 0) return;
+
+      final lines = const LineSplitter().convert(treeRes.stdout.toString());
+      final charRegex = RegExp(
+        r'^(/org/bluez/hci\d+/dev_[0-9A-Fa-f_]{17})/service[0-9a-fA-F]+/char[0-9a-fA-F]+$',
+      );
+
+      final charPathsByDev = <String, List<String>>{};
+      for (final line in lines) {
+        final trimmed = line.trim();
+        final match = charRegex.firstMatch(trimmed);
+        if (match != null) {
+          final devPath = match.group(1)!;
+          charPathsByDev.putIfAbsent(devPath, () => <String>[]).add(trimmed);
+        }
+      }
+
+      final preferredSuffixes = candidateMacs.map(_macToDbusDevSuffix).toSet();
+      final orderedDevs = charPathsByDev.keys.toList()
+        ..sort((a, b) {
+          final aPref = preferredSuffixes.any((s) => a.endsWith(s)) ? 0 : 1;
+          final bPref = preferredSuffixes.any((s) => b.endsWith(s)) ? 0 : 1;
+          return aPref.compareTo(bPref);
+        });
+
+      for (final devPath in orderedDevs) {
+        String? foundRead;
+        String? foundWrite;
+        for (final charPath in charPathsByDev[devPath]!) {
+          final uuidRes = await Process.run('busctl', <String>[
+            'get-property',
+            'org.bluez',
+            charPath,
+            'org.bluez.GattCharacteristic1',
+            'UUID',
+          ]);
+          if (uuidRes.exitCode != 0) continue;
+          final out = uuidRes.stdout.toString().toLowerCase();
+          if (out.contains(
+            native.BleGattDeviceDelegate.brotherReadCharacteristicUuid,
+          )) {
+            foundRead = charPath;
+          } else if (out.contains(
+            native.BleGattDeviceDelegate.brotherWriteCharacteristicUuid,
+          )) {
+            foundWrite = charPath;
+          }
+        }
+        if (foundRead != null && foundWrite != null) {
+          _resolvedDevicePath = devPath;
+          _readCharPath = foundRead;
+          _writeCharPath = foundWrite;
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> writeCharacteristic(
+    Uint8List chunk, {
+    bool withoutResponse = true,
+  }) async {
+    if (!isConnected || _writeCharPath == null) {
+      throw StateError('BLE GATT connection is not open');
+    }
+    if (chunk.isEmpty) return;
+
+    final args = <String>[
+      'call',
+      'org.bluez',
+      _writeCharPath!,
+      'org.bluez.GattCharacteristic1',
+      'WriteValue',
+      'aya{sv}',
+      '${chunk.length}',
+      ...chunk.map((int b) => '$b'),
+      '0',
+    ];
+
+    ProcessResult? lastRes;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      lastRes = await Process.run('busctl', args);
+      if (lastRes.exitCode == 0) {
+        return;
+      }
+      if (_resolvedDevicePath != null) {
+        await _ensureDevicePathConnected(_resolvedDevicePath!);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+
+    throw StateError(
+      'BLE GATT WriteValue failed on $_writeCharPath: '
+      '${lastRes?.stderr.toString().trim()}',
+    );
+  }
+
+  @override
+  Future<Uint8List> readCharacteristic({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (!isConnected || _readCharPath == null) {
+      throw StateError('BLE GATT connection is not open');
+    }
+
+    final res = await Process.run('busctl', <String>[
+      'call',
+      'org.bluez',
+      _readCharPath!,
+      'org.bluez.GattCharacteristic1',
+      'ReadValue',
+      'a{sv}',
+      '0',
+    ]);
+    if (res.exitCode != 0) {
+      return Uint8List(0);
+    }
+
+    final out = res.stdout.toString().trim();
+    if (!out.startsWith('ay ')) {
+      return Uint8List(0);
+    }
+    final tokens = out.split(RegExp(r'\s+'));
+    if (tokens.length < 2) {
+      return Uint8List(0);
+    }
+    final count = int.tryParse(tokens[1]) ?? 0;
+    if (count <= 0 || tokens.length < 2 + count) {
+      return Uint8List(0);
+    }
+
+    final bytes = Uint8List(count);
+    for (int i = 0; i < count; i++) {
+      bytes[i] = int.parse(tokens[2 + i]);
+    }
+    return bytes;
+  }
+
+  @override
+  Stream<Uint8List> get characteristicValueStream => _notifyController.stream;
+
+  @override
+  Future<void> disconnect() async {
+    _isConnected = false;
+    await _stopPairingAgent();
+  }
+}
+
+/// Linux USB Bulk Device Delegate supporting `/dev/bus/usb/<BBB>/<DDD>` and `/dev/usb/lp*`.
+class _LinuxUsbDeviceDelegate implements native.UsbBulkDeviceDelegate {
+  static const int _oRdwr = 0x0002;
+  static const int _oNonblock = 0x0800;
+  static const int _eIntr = 4;
+  static const int _eAgain = 11;
+  static const int _eTimedOut = 110;
+
+  static const int _usbdevfsBulk = 0xC0185502;
+  static const int _usbdevfsSetInterface = 0x80085504;
+  static const int _usbdevfsClaimInterface = 0x8004550F;
+  static const int _usbdevfsReleaseInterface = 0x80045510;
+  static const int _usbdevfsIoctl = 0xC0105512;
+  static const int _usbdevfsDisconnect = 0x00005516;
+
+  final String devicePath;
+  final int interfaceNumber;
+  final int altSetting;
+  final int endpointOut;
+  final int endpointIn;
+
+  static final ffi.DynamicLibrary _libc = ffi.DynamicLibrary.process();
+  static final _OpenDart _open = _libc.lookupFunction<_OpenC, _OpenDart>(
+    'open',
+  );
+  static final _IoctlDart _ioctl = _libc.lookupFunction<_IoctlC, _IoctlDart>(
+    'ioctl',
+  );
+  static final _WriteDart _write = _libc.lookupFunction<_WriteC, _WriteDart>(
+    'write',
+  );
+  static final _ReadDart _read = _libc.lookupFunction<_ReadC, _ReadDart>(
+    'read',
+  );
+  static final _CloseDart _close = _libc.lookupFunction<_CloseC, _CloseDart>(
+    'close',
+  );
+  static final _ErrnoLocationDart _errnoLocation = _libc
+      .lookupFunction<_ErrnoLocationC, _ErrnoLocationDart>('__errno_location');
+  static final _MallocDart _malloc = _libc
+      .lookupFunction<_MallocC, _MallocDart>('malloc');
+  static final _FreeDart _free = _libc.lookupFunction<_FreeC, _FreeDart>(
+    'free',
+  );
+
+  int _fd = -1;
+  bool _isOpen = false;
+  bool _claimedInterface = false;
+
+  bool get _isUsbfs => devicePath.startsWith('/dev/bus/usb/');
+
+  _LinuxUsbDeviceDelegate({
+    required this.devicePath,
+    this.interfaceNumber = 0,
+    this.altSetting = 0,
+    this.endpointOut = 0x02,
+    this.endpointIn = 0x81,
+  });
+
+  static int get _errno => _errnoLocation().value;
+
+  static Future<_LinuxUsbDeviceDelegate?> discoverFirstBrotherUsb() async {
+    final sysUsbDir = Directory('/sys/bus/usb/devices');
+    if (await sysUsbDir.exists()) {
+      try {
+        await for (final entity in sysUsbDir.list()) {
+          final vidFile = File('${entity.path}/idVendor');
+          if (!await vidFile.exists()) continue;
+          final vid = (await vidFile.readAsString()).trim().toLowerCase();
+          if (vid != '04f9') continue;
+
+          final busFile = File('${entity.path}/busnum');
+          final devFile = File('${entity.path}/devnum');
+          if (!await busFile.exists() || !await devFile.exists()) continue;
+          final busNum = int.tryParse((await busFile.readAsString()).trim());
+          final devNum = int.tryParse((await devFile.readAsString()).trim());
+          if (busNum == null || devNum == null) continue;
+
+          final busPadded = busNum.toString().padLeft(3, '0');
+          final devPadded = devNum.toString().padLeft(3, '0');
+          final usbfsPath = '/dev/bus/usb/$busPadded/$devPadded';
+          final epMeta = await _parseUsbDescriptors(
+            '${entity.path}/descriptors',
+          );
+          return _LinuxUsbDeviceDelegate(
+            devicePath: usbfsPath,
+            interfaceNumber: (epMeta['interfaceNumber'] as int?) ?? 0,
+            altSetting: (epMeta['altSetting'] as int?) ?? 0,
+            endpointOut: (epMeta['epOut'] as int?) ?? 0x02,
+            endpointIn: (epMeta['epIn'] as int?) ?? 0x81,
+          );
+        }
+      } catch (_) {}
+    }
+
+    for (final candidate in const <String>[
+      '/dev/usb/lp0',
+      '/dev/usb/lp1',
+      '/dev/usblp0',
+    ]) {
+      if (await File(candidate).exists()) {
+        return _LinuxUsbDeviceDelegate(devicePath: candidate);
+      }
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> _parseUsbDescriptors(String path) async {
+    final result = <String, dynamic>{
+      'interfaceNumber': 0,
+      'altSetting': 0,
+      'epOut': 0x02,
+      'epIn': 0x81,
+    };
+    try {
+      final f = File(path);
+      if (!await f.exists()) return result;
+      final data = await f.readAsBytes();
+
+      int curIfNum = -1;
+      int curAlt = 0;
+      int curClass = 0;
+      int curProto = 0;
+      int? bestAlt;
+      int? bestEpOut;
+      int? bestEpIn;
+      int bestPriority = -1;
+      int curEpOut = -1;
+      int curEpIn = -1;
+
+      void commitAlt() {
+        if (curIfNum == 0 && curClass == 0x07 && curEpOut > 0 && curEpIn > 0) {
+          final priority = (curProto == 0x02) ? 2 : 1;
+          if (priority > bestPriority) {
+            bestPriority = priority;
+            bestAlt = curAlt;
+            bestEpOut = curEpOut;
+            bestEpIn = curEpIn;
+          }
+        }
+      }
+
+      int i = 0;
+      while (i + 1 < data.length) {
+        final length = data[i];
+        if (length <= 0 || i + length > data.length) break;
+        final dtype = data[i + 1];
+        if (dtype == 4 && length >= 9) {
+          commitAlt();
+          curIfNum = data[i + 2];
+          curAlt = data[i + 3];
+          curClass = data[i + 5];
+          curProto = data[i + 7];
+          curEpOut = -1;
+          curEpIn = -1;
+        } else if (dtype == 5 && length >= 7) {
+          final epAddr = data[i + 2];
+          final bmAttr = data[i + 3];
+          final isBulk = (bmAttr & 0x03) == 0x02;
+          if (isBulk) {
+            if ((epAddr & 0x80) == 0) {
+              curEpOut = epAddr;
+            } else {
+              curEpIn = epAddr;
+            }
+          }
+        }
+        i += length;
+      }
+      commitAlt();
+
+      if (bestAlt != null && bestEpOut != null && bestEpIn != null) {
+        result['altSetting'] = bestAlt;
+        result['epOut'] = bestEpOut;
+        result['epIn'] = bestEpIn;
+      }
+    } catch (_) {}
+    return result;
+  }
+
+  @override
+  bool get isOpen => _isOpen && _fd >= 0;
+
+  @override
+  Future<void> open() async {
+    final pathBytes = utf8.encode(devicePath);
+    final pathPtr = _malloc(pathBytes.length + 1).cast<ffi.Uint8>();
+    try {
+      for (int i = 0; i < pathBytes.length; i++) {
+        (pathPtr + i).value = pathBytes[i];
+      }
+      (pathPtr + pathBytes.length).value = 0;
+
+      final flags = _isUsbfs ? _oRdwr : (_oRdwr | _oNonblock);
+      int fd;
+      do {
+        fd = _open(pathPtr, flags);
+      } while (fd < 0 && _errno == _eIntr);
+
+      if (fd < 0) {
+        throw StateError('Failed to open USB printer device $devicePath');
+      }
+
+      if (_isUsbfs) {
+        final ifPtr = _malloc(4).cast<ffi.Int32>();
+        final cmdPtr = _malloc(16).cast<_UsbDevFsIoctl>();
+        final setIfPtr = _malloc(8).cast<_UsbDevFsSetInterface>();
+        try {
+          cmdPtr.ref
+            ..ifno = interfaceNumber
+            ..ioctlCode = _usbdevfsDisconnect
+            ..data = ffi.nullptr;
+          _ioctl(fd, _usbdevfsIoctl, cmdPtr.cast<ffi.Void>());
+
+          ifPtr.value = interfaceNumber;
+          final claimRes = _ioctl(
+            fd,
+            _usbdevfsClaimInterface,
+            ifPtr.cast<ffi.Void>(),
+          );
+          if (claimRes < 0) {
+            _close(fd);
+            throw StateError(
+              'Failed to claim USB interface $interfaceNumber on $devicePath',
+            );
+          }
+          _claimedInterface = true;
+
+          setIfPtr.ref
+            ..interfaceNum = interfaceNumber
+            ..altsetting = altSetting;
+          _ioctl(fd, _usbdevfsSetInterface, setIfPtr.cast<ffi.Void>());
+        } finally {
+          _free(ifPtr.cast<ffi.Void>());
+          _free(cmdPtr.cast<ffi.Void>());
+          _free(setIfPtr.cast<ffi.Void>());
+        }
+      }
+
+      _fd = fd;
+      _isOpen = true;
+    } finally {
+      _free(pathPtr.cast<ffi.Void>());
+    }
+  }
+
+  @override
+  Future<void> bulkTransferOut(
+    Uint8List data, {
+    Duration timeout = native.UsbBulkDeviceDelegate.defaultWriteTimeout,
+  }) async {
+    if (!isOpen) {
+      throw StateError('USB printer device $devicePath is not open');
+    }
+    if (data.isEmpty) return;
+
+    final bufPtr = _malloc(data.length).cast<ffi.Uint8>();
+    try {
+      for (int i = 0; i < data.length; i++) {
+        (bufPtr + i).value = data[i];
+      }
+
+      if (_isUsbfs) {
+        final bulkPtr = _malloc(24).cast<_UsbDevFsBulkTransfer>();
+        try {
+          bulkPtr.ref
+            ..ep = endpointOut
+            ..len = data.length
+            ..timeout = timeout.inMilliseconds
+            ..pad = 0
+            ..data = bufPtr;
+
+          int res;
+          do {
+            res = _ioctl(_fd, _usbdevfsBulk, bulkPtr.cast<ffi.Void>());
+          } while (res < 0 && _errno == _eIntr);
+
+          if (res < 0) {
+            throw StateError('USB bulk write failed on $devicePath');
+          }
+        } finally {
+          _free(bulkPtr.cast<ffi.Void>());
+        }
+        return;
+      }
+
+      final deadline = DateTime.now().add(timeout);
+      int written = 0;
+      while (written < data.length) {
+        final n = _write(_fd, bufPtr + written, data.length - written);
+        if (n > 0) {
+          written += n;
+        } else {
+          final err = _errno;
+          if (err == _eIntr) continue;
+          if (err == _eAgain) {
+            if (DateTime.now().isAfter(deadline)) {
+              throw TimeoutException(
+                'Timed out writing to USB printer $devicePath',
+                timeout,
+              );
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            continue;
+          }
+          throw StateError('USB write failed to $devicePath');
+        }
+      }
+    } finally {
+      _free(bufPtr.cast<ffi.Void>());
+    }
+  }
+
+  @override
+  Future<Uint8List> bulkTransferIn(
+    int maxLength, {
+    Duration timeout = native.UsbBulkDeviceDelegate.defaultReadTimeout,
+  }) async {
+    if (!isOpen) {
+      throw StateError('USB printer device $devicePath is not open');
+    }
+    if (maxLength <= 0) return Uint8List(0);
+
+    final bufPtr = _malloc(maxLength).cast<ffi.Uint8>();
+    try {
+      if (_isUsbfs) {
+        final bulkPtr = _malloc(24).cast<_UsbDevFsBulkTransfer>();
+        try {
+          final sliceTimeoutMs = timeout.inMilliseconds.clamp(50, 1000);
+          bulkPtr.ref
+            ..ep = endpointIn
+            ..len = maxLength
+            ..timeout = sliceTimeoutMs
+            ..pad = 0
+            ..data = bufPtr;
+
+          int n;
+          do {
+            n = _ioctl(_fd, _usbdevfsBulk, bulkPtr.cast<ffi.Void>());
+          } while (n < 0 && _errno == _eIntr);
+
+          if (n > 0) {
+            final copy = Uint8List(n);
+            for (int i = 0; i < n; i++) {
+              copy[i] = (bufPtr + i).value;
+            }
+            return copy;
+          }
+          if (n < 0) {
+            final err = _errno;
+            if (err != _eTimedOut && err != _eAgain) {
+              throw StateError('USB bulk read failed from $devicePath');
+            }
+          }
+          return Uint8List(0);
+        } finally {
+          _free(bulkPtr.cast<ffi.Void>());
+        }
+      }
+
+      final n = _read(_fd, bufPtr, maxLength);
+      if (n > 0) {
+        final copy = Uint8List(n);
+        for (int i = 0; i < n; i++) {
+          copy[i] = (bufPtr + i).value;
+        }
+        return copy;
+      }
+      return Uint8List(0);
+    } finally {
+      _free(bufPtr.cast<ffi.Void>());
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    _isOpen = false;
+    if (_fd >= 0) {
+      if (_isUsbfs && _claimedInterface) {
+        final ifPtr = _malloc(4).cast<ffi.Int32>();
+        try {
+          ifPtr.value = interfaceNumber;
+          _ioctl(_fd, _usbdevfsReleaseInterface, ifPtr.cast<ffi.Void>());
+        } finally {
+          _free(ifPtr.cast<ffi.Void>());
+        }
+        _claimedInterface = false;
+      }
+      _close(_fd);
+      _fd = -1;
+    }
+  }
 }
 

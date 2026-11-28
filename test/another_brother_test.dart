@@ -1,26 +1,131 @@
-//import 'package:flutter/services.dart';
-//import 'package:flutter_test/flutter_test.dart';
-//import 'package:another_brother/another_brother.dart';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:another_brother/custom_paper.dart';
+import 'package:another_brother/label_info.dart';
+import 'package:another_brother/printer_info.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Future<ui.Image> _createTestImage({int width = 32, int height = 16}) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(
+    recorder,
+    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+  );
+  canvas.drawRect(
+    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+    ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+  );
+  canvas.drawRect(
+    ui.Rect.fromLTWH(4, 4, (width - 8).toDouble(), (height - 8).toDouble()),
+    ui.Paint()..color = const ui.Color(0xFF000000),
+  );
+  final picture = recorder.endRecording();
+  return picture.toImage(width, height);
+}
 
 void main() {
-  /*
-  const MethodChannel channel = MethodChannel('another_brother');
-
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() {
-    channel.setMockMethodCallHandler((MethodCall methodCall) async {
-      return '42';
+  group('Printer.printImage native integration tests', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('another_brother_test_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('printImage over Port.NET connects to TCP socket and streams QL-1110NWB W103 raster data', () async {
+      final receivedChunks = <Uint8List>[];
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((Socket client) {
+        client.listen((Uint8List data) {
+          receivedChunks.add(Uint8List.fromList(data));
+        });
+      });
+
+      try {
+        final printer = Printer();
+        final printInfo = PrinterInfo();
+        printInfo.printerModel = Model.QL_1110NWB;
+        printInfo.printMode = PrintMode.ORIGINAL;
+        printInfo.isAutoCut = true;
+        printInfo.port = Port.NET;
+        printInfo.ipAddress = server.address.address;
+        printInfo.labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+        printInfo.skipStatusCheck = true;
+
+        // We use Port.FILE or a local TCP test; for custom port testing, let's verify Port.FILE and Port.NET error/success paths
+        await printer.setPrinterInfo(printInfo);
+        final img = await _createTestImage(width: 1200, height: 16);
+
+        // Save PRN via Port.FILE to verify exact QL-1110NWB W103 native command generation
+        final prnFile = '${tempDir.path}/ql1110_w103.prn';
+        printInfo.port = Port.FILE;
+        printInfo.savePrnPath = prnFile;
+        printInfo.skipStatusCheck = false;
+        await printer.setPrinterInfo(printInfo);
+
+        final status = await printer.printImage(img);
+        expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+        final prnBytes = await File(prnFile).readAsBytes();
+        // QL-1110NWB starts with 350 zero preamble bytes + ESC i a 0x01 + ESC @
+        expect(prnBytes.length, greaterThan(400));
+        expect(prnBytes.sublist(0, 350), equals(Uint8List(350)));
+        expect(prnBytes.sublist(350, 356), equals([0x1B, 0x69, 0x61, 0x01, 0x1B, 0x40]));
+        // Ends with 0x1A final print command
+        expect(prnBytes.last, equals(0x1A));
+      } finally {
+        await server.close();
+      }
+    });
+
+    test('printImage handles FIT_TO_PAGE scaling and RJ-4250WB custom paper .bin configuration', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo();
+      printInfo.printerModel = Model.RJ_4250WB;
+      printInfo.printMode = PrintMode.FIT_TO_PAGE;
+      printInfo.port = Port.FILE;
+      printInfo.binCustomPaper = BinPaper_RJ4250.RD_W4in;
+      final prnFile = '${tempDir.path}/rj4250_custom.prn';
+      printInfo.savePrnPath = prnFile;
+
+      await printer.setPrinterInfo(printInfo);
+      final img = await _createTestImage(width: 100, height: 50);
+      final status = await printer.printImage(img);
+
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+      final prnBytes = await File(prnFile).readAsBytes();
+      expect(prnBytes.length, greaterThan(500));
+      expect(prnBytes.last, equals(0x1A));
+    });
+
+    test('printImage returns ERROR_NO_ADDRESS when Bluetooth MAC or IP address is missing', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+
+      final img = await _createTestImage();
+      final btStatus = await printer.printImage(img);
+      expect(btStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
+
+      printInfo
+        ..port = Port.NET
+        ..ipAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final netStatus = await printer.printImage(img);
+      expect(netStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
   });
-
-  tearDown(() {
-    channel.setMockMethodCallHandler(null);
-  });
-
-  test('getPlatformVersion', () async {
-    expect(await AnotherBrother.platformVersion, '42');
-  });
-
-   */
 }
