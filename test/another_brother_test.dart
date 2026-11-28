@@ -703,5 +703,34 @@ void main() {
       final missingAddrStatus = await printer.removeTemplate([1]);
       expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
+
+    test('getTemplateList sends ESC i F I and ESC i F L 0x00 inquiry commands without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/get_template_list_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final templates = <TemplateInfo>[];
+      final status = await printer.getTemplateList(templates);
+      expect(status, isA<PrinterStatus>());
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // ESC i F I (1B 69 46 49) + ESC i F L 0x00 (1B 69 46 4C 00)
+      expect(
+        writtenBytes,
+        equals(Uint8List.fromList([0x1B, 0x69, 0x46, 0x49, 0x1B, 0x69, 0x46, 0x4C, 0x00])),
+      );
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final missingAddrStatus = await printer.getTemplateList(<TemplateInfo>[]);
+      expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
+    });
   });
 }

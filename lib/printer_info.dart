@@ -3122,20 +3122,7 @@ class Printer {
 
   /// Gets a list of the templates that have been downloaded to the printer.
   Future<PrinterStatus> getTemplateList(List<TemplateInfo> outTmplList) async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final Map resultMap = await _channel.invokeMethod(
-      "getTemplateList",
-      params,
-    );
-    PrinterStatus status = PrinterStatus.fromMap(resultMap["printerStatus"]);
-
-    final List<dynamic> templates = resultMap["templateList"];
-    templates.forEach((element) {
-      outTmplList.add(TemplateInfo.fromMap(element));
-    });
-
-    return status;
+    return _getTemplateListNative(outTmplList, mPrinterInfo);
   }
 
   /// Set PrinterInfo object to specify the printer and print settings.
@@ -3995,6 +3982,36 @@ class Printer {
     );
   }
 
+  Future<PrinterStatus> _getTemplateListNative(
+    List<TemplateInfo> outTmplList,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        final result = await session.getTemplateList(
+          timeout: config.settings.statusTimeout,
+        );
+        for (final tmpl in result.templates) {
+          outTmplList.add(_toAnotherBrotherTemplateInfo(tmpl));
+        }
+        return native.PrintJobResult(
+          isSuccess: result.errorCode == native.BrotherErrorCodes.errorNone,
+          errorCode: result.errorCode,
+          status: session.lastStatus,
+          bytesTransmitted: 0,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4248,6 +4265,30 @@ BLEPrinter _toAnotherBrotherBlePrinter(native.DiscoveredPrinter discovered) {
   final localName =
       (discovered.metadata['localName'] as String?) ?? discovered.modelName;
   return BLEPrinter(localName: localName.trim());
+}
+
+TemplateInfo _toAnotherBrotherTemplateInfo(native.TemplateInfo nativeTemplate) {
+  Uint8List? modifiedDateBytes;
+  if (nativeTemplate.modifiedDate != null) {
+    final filetime =
+        (nativeTemplate.modifiedDate!.millisecondsSinceEpoch * 10000) +
+        116444736000000000;
+    final bd = ByteData(8)..setUint64(0, filetime, Endian.little);
+    modifiedDateBytes = bd.buffer.asUint8List();
+  } else if (nativeTemplate.rawDateTimeWord != 0) {
+    final bd = ByteData(8)
+      ..setUint64(0, nativeTemplate.rawDateTimeWord, Endian.big);
+    modifiedDateBytes = bd.buffer.asUint8List();
+  }
+
+  return TemplateInfo(
+    key: nativeTemplate.key,
+    fileSize: nativeTemplate.fileSize,
+    checksum: nativeTemplate.checksum,
+    modifiedDate: modifiedDateBytes,
+    fileName: nativeTemplate.name,
+    modifiedDateRaw: nativeTemplate.rawDateTimeWord,
+  );
 }
 
 bool _isLikelyBrotherBlePrinterName(String localName) {
