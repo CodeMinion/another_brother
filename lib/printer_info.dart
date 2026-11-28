@@ -2978,16 +2978,7 @@ class Printer {
 
   /// Print the image files using print settings set by setPrinterInfo.
   Future<PrinterStatus> printFileList(List<String> fileList) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePathList": fileList,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("printFileList", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _printFileListNative(fileList, mPrinterInfo);
   }
 
   // TODO LATER - Done on the Android side in the original plugin.
@@ -3811,6 +3802,32 @@ class Printer {
       config: config,
       action: (session) => session.printFile(
         filepath,
+        settings: config.settings,
+        imageDecoder: (fileBytes, path) =>
+            _decodeAndPrepareImageFileForNativePrint(
+              fileBytes,
+              path,
+              info,
+              settings: config.settings,
+            ),
+      ),
+    );
+  }
+
+  Future<PrinterStatus> _printFileListNative(
+    List<String> fileList,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) => session.printFileList(
+        fileList,
         settings: config.settings,
         imageDecoder: (fileBytes, path) =>
             _decodeAndPrepareImageFileForNativePrint(

@@ -259,5 +259,44 @@ void main() {
       final writtenBytes = await File(outputPrnPath).readAsBytes();
       expect(writtenBytes, equals(rawPrnData));
     });
+
+    test('printFileList prints multiple image files in a single multi-page session with intermediate FormFeed (0x0C) and final Print (0x1A)', () async {
+      final img1 = await _createTestImage(width: 1200, height: 8);
+      final img2 = await _createTestImage(width: 1200, height: 12);
+      final png1 = await img1.toByteData(format: ui.ImageByteFormat.png);
+      final png2 = await img2.toByteData(format: ui.ImageByteFormat.png);
+
+      final page1Path = '${tempDir.path}/page1.png';
+      final page2Path = '${tempDir.path}/page2.png';
+      await File(page1Path).writeAsBytes(
+        png1!.buffer.asUint8List(png1.offsetInBytes, png1.lengthInBytes),
+      );
+      await File(page2Path).writeAsBytes(
+        png2!.buffer.asUint8List(png2.offsetInBytes, png2.lengthInBytes),
+      );
+
+      final multiPagePrnPath = '${tempDir.path}/multi_page.prn';
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..printMode = PrintMode.ORIGINAL
+        ..isAutoCut = true
+        ..isCutAtEnd = true
+        ..port = Port.FILE
+        ..savePrnPath = multiPagePrnPath
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.printFileList([page1Path, page2Path]);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final prnBytes = await File(multiPagePrnPath).readAsBytes();
+      // Page 1: 350 zeroes + 6 init bytes + 36 media bytes + 8*165 raster bytes + 1 FormFeed (0x0C) = 1713 bytes
+      // Page 2: 32 media bytes (no 4-byte ESC i ! 0x00 on page 2) + 12*165 raster bytes + 1 FinalPrint (0x1A) = 2013 bytes
+      const page1EndOffset = 350 + 6 + 36 + (8 * 165);
+      expect(prnBytes.length, equals(page1EndOffset + 1 + 32 + (12 * 165) + 1));
+      expect(prnBytes[page1EndOffset], equals(0x0C));
+      expect(prnBytes.last, equals(0x1A));
+    });
   });
 }
