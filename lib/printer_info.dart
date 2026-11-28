@@ -3117,16 +3117,7 @@ class Printer {
 
   /// Removes templates from the printer.
   Future<PrinterStatus> removeTemplate(List<int> keyList) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "keyList": keyList,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("removeTemplate", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _removeTemplateNative(keyList, mPrinterInfo);
   }
 
   /// Gets a list of the templates that have been downloaded to the printer.
@@ -3974,6 +3965,34 @@ class Printer {
     }
 
     return native.FirmwareAndDeviceManager.getMediaFileVer(trimmedPath);
+  }
+
+  Future<PrinterStatus> _removeTemplateNative(
+    List<int> keyList,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        if (!session.transport.isConnected) {
+          await session.connect();
+        }
+        final sentBytes = await session.removeTemplate(keyList);
+        return native.PrintJobResult(
+          isSuccess: true,
+          errorCode: native.BrotherErrorCodes.errorNone,
+          status: session.lastStatus,
+          bytesTransmitted: sentBytes.length,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
   }
 
   Future<T> _executeNativeSessionQuery<T>(

@@ -675,5 +675,33 @@ void main() {
       final missingVer = await printer.getMediaFileVer('${tempDir.path}/missing_media.pd3');
       expect(missingVer, isEmpty);
     });
+
+    test('removeTemplate sends ESC i X d template deletion payload with 16-bit checksum without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/remove_template_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.removeTemplate([1, 258]);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // Header: ESC i X d (1B 69 58 64) + count (02) + id1 (01 00) + id2 (02 01) + 2-byte checksum (46 01)
+      expect(
+        writtenBytes,
+        equals(Uint8List.fromList([0x1B, 0x69, 0x58, 0x64, 0x02, 0x01, 0x00, 0x02, 0x01, 0x46, 0x01])),
+      );
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final missingAddrStatus = await printer.removeTemplate([1]);
+      expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
+    });
   });
 }
