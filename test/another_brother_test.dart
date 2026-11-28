@@ -560,5 +560,25 @@ void main() {
         equals(Uint8List.fromList([0x1B, 0x69, 0x11, 0x49, 0x56, 0x00, 0x01, 0x00, 0x00])),
       );
     });
+
+    test('getMediaVersion sends ESC i U v inquiry command (1B 69 55 76) without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/media_ver_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final ver = await printer.getMediaVersion();
+      expect(ver, isA<String>());
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(
+        writtenBytes,
+        equals(Uint8List.fromList([0x1B, 0x69, 0x55, 0x76])),
+      );
+    });
   });
 }

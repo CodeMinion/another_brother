@@ -3092,14 +3092,7 @@ class Printer {
   }
 
   Future<String> getMediaVersion() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final String mediaVersion = await _channel.invokeMethod(
-      "getMediaVersion",
-      params,
-    );
-
-    return mediaVersion;
+    return _getMediaVersionNative(mPrinterInfo);
   }
 
   Future<String> getSerialNumber() async {
@@ -3922,6 +3915,15 @@ class Printer {
       fallbackValue: '',
       action: (session, config) =>
           session.getFirmVersion(timeout: config.settings.statusTimeout),
+    );
+  }
+
+  Future<String> _getMediaVersionNative(PrinterInfo info) async {
+    return _executeNativeSessionQuery<String>(
+      info,
+      fallbackValue: '',
+      action: (session, config) =>
+          session.getMediaVersion(timeout: config.settings.statusTimeout),
     );
   }
 
