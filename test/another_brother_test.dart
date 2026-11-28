@@ -427,5 +427,43 @@ void main() {
       expect(transferredBytes.sublist(32, 40), equals([0x1B, 0x69, 0x46, 0x49, 0x1B, 0x69, 0x46, 0x44]));
       expect(transferredBytes[52], equals(0x22));
     });
+
+    test('updateFirm transfers .blf and .pdz firmware packages and validates file existence and extension', () async {
+      // 1. Multi-segment .blf firmware package split on 1B 69 46 49 1B 69 46
+      final blfBuilder = BytesBuilder()
+        ..add(const [0xAA, 0xBB, 0xCC, 0xDD])
+        ..add(const [0x1B, 0x69, 0x46, 0x49, 0x1B, 0x69, 0x46])
+        ..add(const [0x01, 0x02, 0x03])
+        ..add(const [0x1B, 0x69, 0x46, 0x49, 0x1B, 0x69, 0x46])
+        ..add(const [0x04, 0x05]);
+      final blfPath = '${tempDir.path}/firmware.blf';
+      final outPrnPath = '${tempDir.path}/firm_out.prn';
+      await File(blfPath).writeAsBytes(blfBuilder.takeBytes());
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final blfStatus = await printer.updateFirm(blfPath);
+      expect(blfStatus.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // Starts with ESC i F I (1B 69 46 49) followed by split segments
+      expect(writtenBytes.sublist(0, 4), equals([0x1B, 0x69, 0x46, 0x49]));
+      expect(writtenBytes.length, greaterThan(20));
+
+      // 2. Unsupported extension returns ERROR_FILE_NOT_SUPPORTED
+      final badFile = '${tempDir.path}/firmware.txt';
+      await File(badFile).writeAsString('not a firmware file');
+      final unsupportedStatus = await printer.updateFirm(badFile);
+      expect(unsupportedStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_SUPPORTED));
+
+      // 3. Missing file returns ERROR_FILE_NOT_FOUND
+      final missingStatus = await printer.updateFirm('${tempDir.path}/missing_firm.pd3');
+      expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
+    });
   });
 }

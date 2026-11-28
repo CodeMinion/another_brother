@@ -3054,16 +3054,7 @@ class Printer {
   }
 
   Future<PrinterStatus> updateFirm(String filepath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filepath,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("updateFirm", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _updateFirmNative(filepath, mPrinterInfo);
   }
 
   /// Send the database data described in .csv format. In addition,
@@ -3835,6 +3826,35 @@ class Printer {
     String filepath,
     PrinterInfo info,
   ) async {
+    return _executeNativePackageFileOperation(
+      filepath,
+      info,
+      transferFile: (session, targetFilePath) =>
+          session.transfer(targetFilePath),
+    );
+  }
+
+  Future<PrinterStatus> _updateFirmNative(
+    String filepath,
+    PrinterInfo info,
+  ) async {
+    return _executeNativePackageFileOperation(
+      filepath,
+      info,
+      transferFile: (session, targetFilePath) =>
+          session.updateFirm(targetFilePath),
+    );
+  }
+
+  Future<PrinterStatus> _executeNativePackageFileOperation(
+    String filepath,
+    PrinterInfo info, {
+    required Future<native.FileTransferResult> Function(
+      native.PrinterSession session,
+      String targetFilePath,
+    )
+    transferFile,
+  }) async {
     final config = await _createNativePrintConfig(info);
     if (config == null) {
       return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
@@ -3863,7 +3883,7 @@ class Printer {
       config: config,
       action: (session) async {
         if (!isPdz) {
-          final txResult = await session.transfer(trimmedPath);
+          final txResult = await transferFile(session, trimmedPath);
           return native.PrintJobResult(
             isSuccess: txResult.isSuccess,
             errorCode: txResult.errorCode,
@@ -3899,7 +3919,7 @@ class Printer {
             final extractedPath = '${tempDir.path}/${i}_$sanitizedName';
             await File(extractedPath).writeAsBytes(entry.bytes, flush: true);
 
-            final txResult = await session.transfer(extractedPath);
+            final txResult = await transferFile(session, extractedPath);
             totalBytesTransferred += txResult.bytesTransferred;
             if (!txResult.isSuccess) {
               return native.PrintJobResult(
