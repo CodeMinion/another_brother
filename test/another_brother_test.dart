@@ -200,5 +200,64 @@ void main() {
       ]);
       expect(netPrinters, isEmpty);
     });
+
+    test('printFile decodes PNG image file, applies PrinterInfo settings, and generates identical PRN output to printImage', () async {
+      final img = await _createTestImage(width: 1200, height: 16);
+      final pngByteData = await img.toByteData(format: ui.ImageByteFormat.png);
+      expect(pngByteData, isNotNull);
+
+      final pngFile = '${tempDir.path}/input_test.png';
+      await File(pngFile).writeAsBytes(
+        pngByteData!.buffer.asUint8List(
+          pngByteData.offsetInBytes,
+          pngByteData.lengthInBytes,
+        ),
+      );
+
+      final prnFromFile = '${tempDir.path}/from_file.prn';
+      final prnFromImage = '${tempDir.path}/from_image.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..printMode = PrintMode.ORIGINAL
+        ..isAutoCut = true
+        ..port = Port.FILE
+        ..savePrnPath = prnFromFile
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(printInfo);
+
+      final fileStatus = await printer.printFile(pngFile);
+      expect(fileStatus.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      printInfo.savePrnPath = prnFromImage;
+      await printer.setPrinterInfo(printInfo);
+      final imgStatus = await printer.printImage(img);
+      expect(imgStatus.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final filePrnBytes = await File(prnFromFile).readAsBytes();
+      final imgPrnBytes = await File(prnFromImage).readAsBytes();
+      expect(filePrnBytes, equals(imgPrnBytes));
+    });
+
+    test('printFile streams raw .prn file directly without re-encoding', () async {
+      final rawPrnData = Uint8List.fromList([0x1B, 0x40, 0x67, 0x00, 0x02, 0xAA, 0x55, 0x1A]);
+      final inputPrnPath = '${tempDir.path}/input.prn';
+      final outputPrnPath = '${tempDir.path}/output.prn';
+      await File(inputPrnPath).writeAsBytes(rawPrnData);
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outputPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.printFile(inputPrnPath);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outputPrnPath).readAsBytes();
+      expect(writtenBytes, equals(rawPrnData));
+    });
   });
 }

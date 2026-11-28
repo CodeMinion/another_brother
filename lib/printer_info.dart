@@ -2936,18 +2936,7 @@ class Printer {
   ///
   /// [filepath] The image (.jpg/.jpeg, .bmp, .png) file path or print data (.prn) path to be printed.
   Future<PrinterStatus> printFile(String filepath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filepath,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("printFile", params);
-    print("Received Result: $resultMap");
-
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _printFileNative(filepath, mPrinterInfo);
   }
 
   static Future<String> get platformVersion async {
@@ -3001,6 +2990,7 @@ class Printer {
     return status;
   }
 
+  // TODO LATER - Done on the Android side in the original plugin.
   /// Print the pdf file using print settings set by setPrinterInfo. Available on Android 5.0 or later.
   Future<PrinterStatus> printPdfFile(String filepath, int pagenum) async {
     var params = {
@@ -3050,6 +3040,7 @@ class Printer {
   }
   */
 
+  // TODO LATER - Done on the Android side in the original plugin.
   /// Get the page count of the specified pdf file. Available on Android 5.0 or later.
   Future<int> getPdfFilePages(String filepath) async {
     var params = {
@@ -3780,38 +3771,70 @@ class Printer {
   }
 
   Future<PrinterStatus> _printImageNative(Image image, PrinterInfo info) async {
-    final modelId = _toNativeModelId(info.printerModel);
-    if (modelId == native.ModelRegistry.fallbackModelId) {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
       return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
     }
-
-    final customPaperBytes = await _loadNativeCustomPaperBytes(info);
-    final nativeCustomPaperInfo = _toNativeCustomPaperInfo(
-      info,
-      modelId: modelId,
-    );
-    final paperId = _resolveNativePaperId(info, modelId: modelId);
-    final settings = _toNativePrintSettings(
-      info,
-      modelId: modelId,
-      paperId: paperId,
-      customPaperInfo: nativeCustomPaperInfo,
-      customPaperCommandBytes: customPaperBytes,
-    );
 
     final prepared = await _prepareImageForNativePrint(
       image,
       info,
-      settings: settings,
+      settings: config.settings,
     );
     if (prepared == null) {
       return PrinterStatus(errorCode: ErrorCode.ERROR_UNSUPPORTED_MEDIA);
     }
 
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) => session.printImage(
+        prepared.rgbaPixels,
+        prepared.width,
+        prepared.height,
+        config.settings,
+      ),
+    );
+  }
+
+  Future<PrinterStatus> _printFileNative(
+    String filepath,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) => session.printFile(
+        filepath,
+        settings: config.settings,
+        imageDecoder: (fileBytes, path) =>
+            _decodeAndPrepareImageFileForNativePrint(
+              fileBytes,
+              path,
+              info,
+              settings: config.settings,
+            ),
+      ),
+    );
+  }
+
+  Future<PrinterStatus> _executeNativePrintSession(
+    PrinterInfo info, {
+    required ({int modelId, native.PrintSettings settings}) config,
+    required Future<native.PrintJobResult> Function(
+      native.PrinterSession session,
+    )
+    action,
+  }) async {
     final transport = await _createNativeTransport(
       info,
-      modelId: modelId,
-      settings: settings,
+      modelId: config.modelId,
+      settings: config.settings,
     );
     if (transport == null) {
       return PrinterStatus(errorCode: _missingTransportErrorCode(info));
@@ -3819,16 +3842,11 @@ class Printer {
 
     final session = native.PrinterSession(
       transport: transport,
-      modelId: modelId,
+      modelId: config.modelId,
     );
 
     try {
-      final result = await session.printImage(
-        prepared.rgbaPixels,
-        prepared.width,
-        prepared.height,
-        settings,
-      );
+      final result = await action(session);
       final status = _toAnotherBrotherPrinterStatus(result, info);
       mResult = status;
       return status;
@@ -3885,9 +3903,7 @@ native.DiscoveredPrinter? _lookupCachedBlePrinter({
   return null;
 }
 
-NetPrinter _toAnotherBrotherNetPrinter(
-  native.DiscoveredPrinter discovered,
-) {
+NetPrinter _toAnotherBrotherNetPrinter(native.DiscoveredPrinter discovered) {
   final ip =
       (discovered.metadata['ipAddress'] as String?) ?? discovered.identifier;
   final serNo = (discovered.metadata['serialNumber'] as String?) ?? '';
@@ -3970,10 +3986,7 @@ bool _matchesBluetoothModelFilter(
     return false;
   }
   final discoveredHyphenated = discoveredUpper.replaceAll('_', '-');
-  final discoveredCompact = discoveredUpper.replaceAll(
-    RegExp(r'[-_\s]'),
-    '',
-  );
+  final discoveredCompact = discoveredUpper.replaceAll(RegExp(r'[-_\s]'), '');
 
   for (final rawTarget in activeFilters) {
     final targetUpper = rawTarget.toUpperCase();
@@ -4009,6 +4022,30 @@ int _toNativeModelId(Model model) {
     return id;
   }
   return native.ModelRegistry.fallbackModelId;
+}
+
+Future<({int modelId, native.PrintSettings settings})?>
+_createNativePrintConfig(PrinterInfo info) async {
+  final modelId = _toNativeModelId(info.printerModel);
+  if (modelId == native.ModelRegistry.fallbackModelId) {
+    return null;
+  }
+
+  final customPaperBytes = await _loadNativeCustomPaperBytes(info);
+  final nativeCustomPaperInfo = _toNativeCustomPaperInfo(
+    info,
+    modelId: modelId,
+  );
+  final paperId = _resolveNativePaperId(info, modelId: modelId);
+  final settings = _toNativePrintSettings(
+    info,
+    modelId: modelId,
+    paperId: paperId,
+    customPaperInfo: nativeCustomPaperInfo,
+    customPaperCommandBytes: customPaperBytes,
+  );
+
+  return (modelId: modelId, settings: settings);
 }
 
 int? _resolveNativePaperId(PrinterInfo info, {required int modelId}) {
@@ -4421,6 +4458,54 @@ Future<native.DecodedRgbaImage?> _prepareImageForNativePrint(
     ),
     width: targetWidth,
     height: targetHeight,
+  );
+}
+
+Future<Image?> _decodeUiImageFromBytes(
+  Uint8List fileBytes, {
+  String? filePath,
+}) async {
+  try {
+    final codec = await instantiateImageCodec(fileBytes);
+    final frame = await codec.getNextFrame();
+    return frame.image;
+  } catch (_) {
+    final decoded = native.PureDartImageDecoder.tryDecode(
+      fileBytes,
+      filePath: filePath,
+    );
+    if (decoded == null) {
+      return null;
+    }
+    final completer = Completer<Image>();
+    decodeImageFromPixels(
+      decoded.rgbaPixels,
+      decoded.width,
+      decoded.height,
+      PixelFormat.rgba8888,
+      completer.complete,
+    );
+    return completer.future;
+  }
+}
+
+Future<native.DecodedRgbaImage?> _decodeAndPrepareImageFileForNativePrint(
+  Uint8List fileBytes,
+  String filePath,
+  PrinterInfo info, {
+  required native.PrintSettings settings,
+}) async {
+  final uiImage = await _decodeUiImageFromBytes(
+    fileBytes,
+    filePath: filePath,
+  );
+  if (uiImage == null) {
+    return null;
+  }
+  return _prepareImageForNativePrint(
+    uiImage,
+    info,
+    settings: settings,
   );
 }
 
