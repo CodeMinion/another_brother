@@ -580,5 +580,46 @@ void main() {
         equals(Uint8List.fromList([0x1B, 0x69, 0x55, 0x76])),
       );
     });
+
+    test('getSerialNumber sends DC1 serial number inquiry command (1B 69 11 49 53 00 00 00) without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/serial_num_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final sn = await printer.getSerialNumber();
+      expect(sn, isA<String>());
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(
+        writtenBytes,
+        equals(Uint8List.fromList([0x1B, 0x69, 0x11, 0x49, 0x53, 0x00, 0x00, 0x00])),
+      );
+    });
+
+    test('getBatteryWeak queries status via BatteryManager and returns -1 when transport cannot be created', () async {
+      final outPrnPath = '${tempDir.path}/battery_weak_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final weak = await printer.getBatteryWeak();
+      expect(weak, equals(0));
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final failedWeak = await printer.getBatteryWeak();
+      expect(failedWeak, equals(-1));
+    });
   });
 }

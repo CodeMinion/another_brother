@@ -3096,25 +3096,11 @@ class Printer {
   }
 
   Future<String> getSerialNumber() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final String serialNumber = await _channel.invokeMethod(
-      "getSerialNumber",
-      params,
-    );
-
-    return serialNumber;
+    return _getSerialNumberNative(mPrinterInfo);
   }
 
   Future<int> getBatteryWeak() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final int batteryWeak = await _channel.invokeMethod(
-      "getBatteryWeak",
-      params,
-    );
-
-    return batteryWeak;
+    return _getBatteryWeakNative(mPrinterInfo);
   }
 
   Future<int> getBootMode() async {
@@ -3924,6 +3910,32 @@ class Printer {
       fallbackValue: '',
       action: (session, config) =>
           session.getMediaVersion(timeout: config.settings.statusTimeout),
+    );
+  }
+
+  Future<String> _getSerialNumberNative(PrinterInfo info) async {
+    return _executeNativeSessionQuery<String>(
+      info,
+      fallbackValue: '',
+      action: (session, config) =>
+          session.getSerialNumber(timeout: config.settings.statusTimeout),
+    );
+  }
+
+  Future<int> _getBatteryWeakNative(PrinterInfo info) async {
+    return _executeNativeSessionQuery<int>(
+      info,
+      fallbackValue: -1,
+      action: (session, config) async {
+        final status = await session.checkStatus(
+          mode: config.settings.statusParseMode,
+          timeout: config.settings.statusTimeout,
+        );
+        final isWeak = await native.BatteryManager(
+          session.transport,
+        ).isBatteryWeak(cachedStatus: status);
+        return isWeak ? 1 : 0;
+      },
     );
   }
 
