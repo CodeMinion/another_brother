@@ -540,5 +540,25 @@ void main() {
       final writtenBytes = await File(outPrnPath).readAsBytes();
       expect(writtenBytes, equals(rawData));
     });
+
+    test('getFirmVersion sends DC1 firmware version inquiry command (1B 69 11 49 56 00 01 00 00) without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/firm_ver_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final ver = await printer.getFirmVersion();
+      expect(ver, isA<String>());
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(
+        writtenBytes,
+        equals(Uint8List.fromList([0x1B, 0x69, 0x11, 0x49, 0x56, 0x00, 0x01, 0x00, 0x00])),
+      );
+    });
   });
 }

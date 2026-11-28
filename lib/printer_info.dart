@@ -3088,14 +3088,7 @@ class Printer {
   }
 
   Future<String> getFirmVersion() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final String firmVersion = await _channel.invokeMethod(
-      "getFirmVersion",
-      params,
-    );
-
-    return firmVersion;
+    return _getFirmVersionNative(mPrinterInfo);
   }
 
   Future<String> getMediaVersion() async {
@@ -3921,6 +3914,54 @@ class Printer {
       config: config,
       action: (session) => session.sendBinary(data),
     );
+  }
+
+  Future<String> _getFirmVersionNative(PrinterInfo info) async {
+    return _executeNativeSessionQuery<String>(
+      info,
+      fallbackValue: '',
+      action: (session, config) =>
+          session.getFirmVersion(timeout: config.settings.statusTimeout),
+    );
+  }
+
+  Future<T> _executeNativeSessionQuery<T>(
+    PrinterInfo info, {
+    required T fallbackValue,
+    required Future<T> Function(
+      native.PrinterSession session,
+      ({int modelId, native.PrintSettings settings}) config,
+    )
+    action,
+  }) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return fallbackValue;
+    }
+
+    final transport = await _createNativeTransport(
+      info,
+      modelId: config.modelId,
+      settings: config.settings,
+    );
+    if (transport == null) {
+      return fallbackValue;
+    }
+
+    final session = native.PrinterSession(
+      transport: transport,
+      modelId: config.modelId,
+    );
+
+    try {
+      return await action(session, config);
+    } catch (_) {
+      return fallbackValue;
+    } finally {
+      try {
+        await session.disconnect();
+      } catch (_) {}
+    }
   }
 
   Future<PrinterStatus> _executeNativePackageFileOperation(
