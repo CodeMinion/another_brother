@@ -3001,52 +3001,9 @@ class Printer {
     return status;
   }
 
-  /*
-  /// Same functionality as printPdfFile. Available on less than Android 6.0.
-  Future<PrinterStatus> printPDF(String filepath, int pagenum) async {
-
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath" : filepath,
-      "pagenum" : pagenum
-    };
-
-    final Map resultMap = await _channel.invokeMethod("printPDF", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
-
-  }
-
-
-  /// Same functionality as getPDFFilePages. Available on less than Android 6.0.
-  Future<int> getPDFPages(String filepath) async {
-
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath" : filepath
-    };
-
-    final int pages = await _channel.invokeMethod("getPDFPages", params);
-
-    return pages;
-  }
-  */
-
-  // TODO LATER - Done on the Android side in the original plugin.
   /// Get the page count of the specified pdf file. Available on Android 5.0 or later.
   Future<int> getPdfFilePages(String filepath) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filepath,
-    };
-
-    final int pages = await _channel.invokeMethod("getPDFFilePages", params);
-
-    return pages;
+    return _getPdfFilePagesNative(filepath);
   }
 
   /// Transfers a P-touch Template file to the printer.
@@ -3558,6 +3515,24 @@ class Printer {
     );
   }
 
+  Future<int> _getPdfFilePagesNative(String filepath) async {
+    final trimmedPath = filepath.trim();
+    if (trimmedPath.isEmpty) {
+      return 0;
+    }
+
+    try {
+      final file = File(trimmedPath);
+      if (!await file.exists()) {
+        return 0;
+      }
+      final bytes = await file.readAsBytes();
+      return _countPdfPagesFromBytes(bytes);
+    } catch (_) {
+      return 0;
+    }
+  }
+
   Future<PrinterStatus> _transferNative(
     String filepath,
     PrinterInfo info,
@@ -3633,9 +3608,8 @@ class Printer {
         if (!session.transport.isConnected) {
           await session.connect();
         }
-        final sentBytes = await native.DatabaseManager(
-          session.transport,
-        ).sendDatabase(csvContent);
+        final sentBytes = await native.DatabaseManager(session.transport)
+            .sendDatabase(csvContent);
         return native.PrintJobResult(
           isSuccess: true,
           errorCode: native.BrotherErrorCodes.errorNone,
@@ -3722,9 +3696,8 @@ class Printer {
           mode: config.settings.statusParseMode,
           timeout: config.settings.statusTimeout,
         );
-        final isWeak = await native.BatteryManager(
-          session.transport,
-        ).isBatteryWeak(cachedStatus: status);
+        final isWeak = await native.BatteryManager(session.transport)
+            .isBatteryWeak(cachedStatus: status);
         return isWeak ? 1 : 0;
       },
     );
@@ -3993,9 +3966,8 @@ class Printer {
           mode: config.settings.statusParseMode,
           timeout: config.settings.statusTimeout,
         );
-        final nativeBattery = await native.BatteryManager(
-          session.transport,
-        ).queryBatteryInfo(cachedStatus: status);
+        final nativeBattery = await native.BatteryManager(session.transport)
+            .queryBatteryInfo(cachedStatus: status);
         return _toAnotherBrotherBatteryInfo(nativeBattery);
       },
     );
@@ -4173,11 +4145,7 @@ class Printer {
       if (objectNameBytes.length > 20) {
         return false;
       }
-      pttSession.replaceTextByName(
-        objectName,
-        data,
-        encoding: encoding,
-      );
+      pttSession.replaceTextByName(objectName, data, encoding: encoding);
       return true;
     } catch (_) {
       return false;
@@ -4209,7 +4177,8 @@ class Printer {
       return status;
     }
 
-    final copies = (!info.useCopyCommandInTemplatePrint && info.numberOfCopies > 1)
+    final copies =
+        (!info.useCopyCommandInTemplatePrint && info.numberOfCopies > 1)
         ? info.numberOfCopies
         : 1;
 
@@ -4288,11 +4257,7 @@ class Printer {
     }
 
     final profile = _resolveEffectivePaperProfile(config.settings);
-    return _toAnotherBrotherLabelParam(
-      profile,
-      spec: spec,
-      info: info,
-    );
+    return _toAnotherBrotherLabelParam(profile, spec: spec, info: info);
   }
 
   Future<LabelInfo> _getLabelInfoNative(PrinterInfo info) async {
@@ -4315,11 +4280,7 @@ class Printer {
           mode: config.settings.statusParseMode,
           timeout: config.settings.statusTimeout,
         );
-        return _toAnotherBrotherLabelInfo(
-          status,
-          info,
-          spec: spec,
-        );
+        return _toAnotherBrotherLabelInfo(status, info, spec: spec);
       },
     );
   }
@@ -5093,8 +5054,7 @@ native.TemplatePrintSettings _toNativeTemplatePrintSettings(
   int key,
   PrinterInfo info,
 ) {
-  final copies =
-      (info.useCopyCommandInTemplatePrint && info.numberOfCopies > 0)
+  final copies = (info.useCopyCommandInTemplatePrint && info.numberOfCopies > 0)
       ? info.numberOfCopies
       : 1;
   return native.TemplatePrintSettings(
@@ -5691,18 +5651,11 @@ Future<native.DecodedRgbaImage?> _decodeAndPrepareImageFileForNativePrint(
   PrinterInfo info, {
   required native.PrintSettings settings,
 }) async {
-  final uiImage = await _decodeUiImageFromBytes(
-    fileBytes,
-    filePath: filePath,
-  );
+  final uiImage = await _decodeUiImageFromBytes(fileBytes, filePath: filePath);
   if (uiImage == null) {
     return null;
   }
-  return _prepareImageForNativePrint(
-    uiImage,
-    info,
-    settings: settings,
-  );
+  return _prepareImageForNativePrint(uiImage, info, settings: settings);
 }
 
 bool _isSupportedPdzEntryName(String entryName) {
@@ -5857,6 +5810,252 @@ List<({String name, Uint8List bytes})>? _extractPdzArchiveEntries(
   }
 
   return entries;
+}
+
+Uint8List? _decompressPdfFlateStream(Uint8List rawStreamBytes) {
+  List<Uint8List> candidates = <Uint8List>[rawStreamBytes];
+  int trimmedEnd = rawStreamBytes.length;
+  while (trimmedEnd > 0 &&
+      (rawStreamBytes[trimmedEnd - 1] == 0x0A ||
+          rawStreamBytes[trimmedEnd - 1] == 0x0D)) {
+    trimmedEnd--;
+  }
+  if (trimmedEnd != rawStreamBytes.length && trimmedEnd > 0) {
+    candidates.add(Uint8List.sublistView(rawStreamBytes, 0, trimmedEnd));
+  }
+
+  for (final candidate in candidates) {
+    try {
+      return Uint8List.fromList(ZLibCodec().decode(candidate));
+    } catch (_) {
+      try {
+        return Uint8List.fromList(ZLibCodec(raw: true).decode(candidate));
+      } catch (_) {}
+    }
+  }
+  return null;
+}
+
+/// Pure-Dart PDF page count parser supporting PDF 1.0–2.0:
+/// - Uncompressed indirect objects (`N G obj ... endobj`)
+/// - Compressed object streams (`/Type /ObjStm` with `/FlateDecode`)
+/// - Incremental PDF updates (later object definitions override earlier ones)
+/// - `/Root` -> `/Catalog` -> `/Pages` -> `/Count` (direct or indirect `N G R`)
+/// - Linearized PDF `/Linearized` `/N` header and leaf `/Type /Page` fallback
+int _countPdfPagesFromBytes(Uint8List pdfBytes) {
+  if (pdfBytes.length < 8) {
+    return 0;
+  }
+
+  // Per PDF spec (ISO 32000-1), "%PDF-" header must appear within the first 1024 bytes.
+  final headerScanLimit = (pdfBytes.length < 1024 ? pdfBytes.length : 1024) - 5;
+  bool hasPdfHeader = false;
+  for (int i = 0; i <= headerScanLimit; i++) {
+    if (pdfBytes[i] == 0x25 && // '%'
+        pdfBytes[i + 1] == 0x50 && // 'P'
+        pdfBytes[i + 2] == 0x44 && // 'D'
+        pdfBytes[i + 3] == 0x46 && // 'F'
+        pdfBytes[i + 4] == 0x2D) {
+      // '-'
+      hasPdfHeader = true;
+      break;
+    }
+  }
+  if (!hasPdfHeader) {
+    return 0;
+  }
+
+  // Latin-1 preserves 1:1 byte-to-character indices so regex match offsets match pdfBytes indices.
+  final content = String.fromCharCodes(pdfBytes);
+  final objects = <int, String>{};
+
+  final objHeaderRegex = RegExp(r'(?:^|[\r\n\s])(\d+)\s+(\d+)\s+obj\b');
+  final endObjRegex = RegExp(r'\bendobj\b');
+  final streamStartRegex = RegExp(r'\bstream(?:\r\n|\n|\r)');
+  final streamEndRegex = RegExp(r'\bendstream\b');
+  final objStmTypeRegex = RegExp(r'/Type\s*/ObjStm\b');
+  final flateRegex = RegExp(r'/Filter\s*(?:/FlateDecode|\[\s*/FlateDecode\s*\])');
+  final nCountRegex = RegExp(r'/N\s+(\d+)\b');
+  final firstOffsetRegex = RegExp(r'/First\s+(\d+)\b');
+
+  for (final match in objHeaderRegex.allMatches(content)) {
+    final objNum = int.tryParse(match.group(1)!);
+    if (objNum == null) continue;
+
+    final bodyStart = match.end;
+    final endObjMatch = endObjRegex.firstMatch(content.substring(bodyStart));
+    final bodyEnd = endObjMatch != null
+        ? bodyStart + endObjMatch.start
+        : content.length;
+    final rawObjBody = content.substring(bodyStart, bodyEnd);
+
+    final streamStartMatch = streamStartRegex.firstMatch(rawObjBody);
+    if (streamStartMatch == null) {
+      objects[objNum] = rawObjBody.trim();
+      continue;
+    }
+
+    final dictPart = rawObjBody.substring(0, streamStartMatch.start).trim();
+    objects[objNum] = dictPart;
+
+    if (objStmTypeRegex.hasMatch(dictPart) && flateRegex.hasMatch(dictPart)) {
+      final nMatch = nCountRegex.firstMatch(dictPart);
+      final firstMatch = firstOffsetRegex.firstMatch(dictPart);
+      final nObjects = nMatch != null ? int.tryParse(nMatch.group(1)!) : null;
+      final firstOffset = firstMatch != null
+          ? int.tryParse(firstMatch.group(1)!)
+          : null;
+      if (nObjects == null ||
+          firstOffset == null ||
+          nObjects <= 0 ||
+          firstOffset < 0) {
+        continue;
+      }
+
+      final streamDataStartInObj = streamStartMatch.end;
+      final afterStreamStart = rawObjBody.substring(streamDataStartInObj);
+      final streamEndMatch = streamEndRegex.firstMatch(afterStreamStart);
+      if (streamEndMatch == null) continue;
+
+      final absStreamStart = bodyStart + streamDataStartInObj;
+      final absStreamEnd = absStreamStart + streamEndMatch.start;
+      if (absStreamStart < 0 ||
+          absStreamEnd <= absStreamStart ||
+          absStreamEnd > pdfBytes.length) {
+        continue;
+      }
+
+      final compressedSlice = Uint8List.sublistView(
+        pdfBytes,
+        absStreamStart,
+        absStreamEnd,
+      );
+      final decompressed = _decompressPdfFlateStream(compressedSlice);
+      if (decompressed == null || firstOffset > decompressed.length) {
+        continue;
+      }
+
+      final decompressedStr = String.fromCharCodes(decompressed);
+      final headerStr = decompressedStr.substring(0, firstOffset);
+      final headerNums = RegExp(r'\d+')
+          .allMatches(headerStr)
+          .map((m) => int.parse(m.group(0)!))
+          .toList();
+
+      for (int i = 0; i < nObjects && (2 * i + 1) < headerNums.length; i++) {
+        final innerObjNum = headerNums[2 * i];
+        final relStart = headerNums[2 * i + 1];
+        final absInnerStart = firstOffset + relStart;
+        final absInnerEnd = (i + 1 < nObjects && (2 * (i + 1) + 1) < headerNums.length)
+            ? (firstOffset + headerNums[2 * (i + 1) + 1])
+            : decompressedStr.length;
+        if (absInnerStart >= firstOffset &&
+            absInnerStart <= absInnerEnd &&
+            absInnerEnd <= decompressedStr.length) {
+          objects[innerObjNum] = decompressedStr
+              .substring(absInnerStart, absInnerEnd)
+              .trim();
+        }
+      }
+    }
+  }
+
+  final intOnlyRegex = RegExp(r'^\s*(\d+)\s*$');
+  final refValueRegex = RegExp(r'^(\d+)\s+\d+\s+R$');
+  final countEntryRegex = RegExp(r'/Count\s+(\d+\s+\d+\s+R|\d+)\b');
+
+  int? resolveIntOrRef(String rawToken) {
+    final trimmed = rawToken.trim();
+    final refMatch = refValueRegex.firstMatch(trimmed);
+    if (refMatch != null) {
+      final targetObjNum = int.tryParse(refMatch.group(1)!);
+      if (targetObjNum == null) return null;
+      final targetBody = objects[targetObjNum];
+      if (targetBody == null) return null;
+      final intMatch = intOnlyRegex.firstMatch(targetBody);
+      return intMatch != null ? int.tryParse(intMatch.group(1)!) : null;
+    }
+    return int.tryParse(trimmed);
+  }
+
+  int? extractCountFromPagesObject(String pagesBody) {
+    final countMatch = countEntryRegex.firstMatch(pagesBody);
+    if (countMatch == null) return null;
+    return resolveIntOrRef(countMatch.group(1)!);
+  }
+
+  // 1. Resolve via latest /Root -> /Catalog -> /Pages -> /Count
+  final rootRefRegex = RegExp(r'/Root\s+(\d+)\s+\d+\s+R\b');
+  final pagesRefRegex = RegExp(r'/Pages\s+(\d+)\s+\d+\s+R\b');
+  final catalogTypeRegex = RegExp(r'/Type\s*/Catalog\b');
+  final pagesTypeRegex = RegExp(r'/Type\s*/Pages\b');
+
+  final candidateCatalogIds = <int>[];
+  final rootMatches = rootRefRegex.allMatches(content).toList();
+  for (int i = rootMatches.length - 1; i >= 0; i--) {
+    final rootId = int.tryParse(rootMatches[i].group(1)!);
+    if (rootId != null && !candidateCatalogIds.contains(rootId)) {
+      candidateCatalogIds.add(rootId);
+    }
+  }
+  for (final entry in objects.entries) {
+    if (catalogTypeRegex.hasMatch(entry.value) &&
+        !candidateCatalogIds.contains(entry.key)) {
+      candidateCatalogIds.add(entry.key);
+    }
+  }
+
+  for (final catalogId in candidateCatalogIds) {
+    final catalogBody = objects[catalogId];
+    if (catalogBody == null) continue;
+    final pagesRefMatch = pagesRefRegex.firstMatch(catalogBody);
+    if (pagesRefMatch == null) continue;
+    final pagesObjId = int.tryParse(pagesRefMatch.group(1)!);
+    if (pagesObjId == null) continue;
+    final pagesBody = objects[pagesObjId];
+    if (pagesBody == null) continue;
+    final count = extractCountFromPagesObject(pagesBody);
+    if (count != null && count > 0) {
+      return count;
+    }
+  }
+
+  // 2. Fallback: Check all parsed /Type /Pages objects and take the maximum /Count
+  // (the root /Pages node always holds the total count of all descendant pages).
+  int maxPagesCount = 0;
+  for (final objBody in objects.values) {
+    if (pagesTypeRegex.hasMatch(objBody)) {
+      final count = extractCountFromPagesObject(objBody);
+      if (count != null && count > maxPagesCount) {
+        maxPagesCount = count;
+      }
+    }
+  }
+  if (maxPagesCount > 0) {
+    return maxPagesCount;
+  }
+
+  // 3. Fallback: Check Linearized PDF header dictionary (/Linearized ... /N <numPages>)
+  final linearizedRegex = RegExp(r'/Linearized\s+\d+');
+  for (final objBody in objects.values) {
+    if (linearizedRegex.hasMatch(objBody)) {
+      final nMatch = nCountRegex.firstMatch(objBody);
+      final nPages = nMatch != null ? int.tryParse(nMatch.group(1)!) : null;
+      if (nPages != null && nPages > 0) {
+        return nPages;
+      }
+    }
+  }
+
+  // 4. Fallback: Count leaf /Type /Page (excluding /Pages) objects
+  final leafPageRegex = RegExp(r'/Type\s*/Page\b(?![A-Za-z])');
+  int leafPageCount = 0;
+  for (final objBody in objects.values) {
+    if (leafPageRegex.hasMatch(objBody)) {
+      leafPageCount++;
+    }
+  }
+  return leafPageCount;
 }
 
 ErrorCode _missingTransportErrorCode(PrinterInfo info) {

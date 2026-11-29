@@ -1310,5 +1310,86 @@ void main() {
       final writtenBytes = await File(outPrnPath).readAsBytes();
       expect(writtenBytes, equals(Uint8List.fromList([0x1B, 0x40])));
     });
+
+    test('getPdfFilePages parses page count from standard PDF, compressed /ObjStm PDF, indirect /Count, and incremental updates without MethodChannel', () async {
+      final printer = Printer();
+
+      // 1. Standard multi-page PDF with intermediate /Pages node and root /Pages /Count 3
+      const standardPdf = '''%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 6 0 R] /Count 2 >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] >>
+endobj
+trailer
+<< /Root 1 0 R /Size 7 >>
+%%EOF
+''';
+      final standardPdfPath = '${tempDir.path}/standard_3pages.pdf';
+      await File(standardPdfPath).writeAsString(standardPdf);
+      expect(await printer.getPdfFilePages(standardPdfPath), equals(3));
+
+      // 2. PDF 1.5+ with FlateDecode compressed /Type /ObjStm containing /Catalog and /Pages (/Count 7)
+      const obj1 = '<< /Type /Catalog /Pages 2 0 R >>';
+      const obj2 = '<< /Count 7 /Kids [3 0 R] /Type /Pages >>';
+      final objStmHeader = '1 0 2 ${obj1.length + 1} ';
+      final objStmPlain = '$objStmHeader$obj1\n$obj2';
+      final compressedStream = ZLibCodec().encode(objStmPlain.codeUnits);
+      final objStmBuilder = BytesBuilder()
+        ..add(
+          '%PDF-1.6\n10 0 obj\n<< /Type /ObjStm /N 2 /First ${objStmHeader.length} /Filter /FlateDecode /Length ${compressedStream.length} >>\nstream\n'
+              .codeUnits,
+        )
+        ..add(compressedStream)
+        ..add('\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n'.codeUnits);
+      final objStmPdfPath = '${tempDir.path}/compressed_objstm_7pages.pdf';
+      await File(objStmPdfPath).writeAsBytes(objStmBuilder.takeBytes());
+      expect(await printer.getPdfFilePages(objStmPdfPath), equals(7));
+
+      // 3. PDF with indirect /Count reference (/Count 5 0 R -> 4) and incremental update overriding object 2 to /Count 6
+      const incrementalPdf = '''%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 5 0 R >>
+endobj
+5 0 obj
+4
+endobj
+trailer
+<< /Root 1 0 R >>
+%%EOF
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 6 >>
+endobj
+trailer
+<< /Root 1 0 R >>
+%%EOF
+''';
+      final incrementalPdfPath = '${tempDir.path}/incremental_6pages.pdf';
+      await File(incrementalPdfPath).writeAsString(incrementalPdf);
+      expect(await printer.getPdfFilePages(incrementalPdfPath), equals(6));
+
+      // 4. Missing file, empty path, and non-PDF file return 0
+      expect(await printer.getPdfFilePages(''), equals(0));
+      expect(await printer.getPdfFilePages('${tempDir.path}/missing.pdf'), equals(0));
+      final nonPdfPath = '${tempDir.path}/not_a_pdf.txt';
+      await File(nonPdfPath).writeAsString('Hello world, not a PDF');
+      expect(await printer.getPdfFilePages(nonPdfPath), equals(0));
+    });
   });
 }
