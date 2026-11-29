@@ -3177,23 +3177,7 @@ class Printer {
   Future<PrinterStatus> getBluetoothPreference(
     BluetoothPreference btPre,
   ) async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final Map resultMap = await _channel.invokeMethod(
-      "getBluetoothPreference",
-      params,
-    );
-
-    PrinterStatus status = PrinterStatus.fromMap(resultMap["printerStatus"]);
-
-    BluetoothPreference resultPrefs = BluetoothPreference.fromMap(
-      resultMap["btPre"],
-    );
-    btPre.authMode = resultPrefs.authMode;
-    btPre.enableSsp = resultPrefs.enableSsp;
-    btPre.powerMode = resultPrefs.powerMode;
-
-    return status;
+    return _getBluetoothPreferenceNative(btPre, mPrinterInfo);
   }
 
   /// Updates Bluetooth settings of the MW series. Refer to BluetoothPreference.
@@ -4108,6 +4092,37 @@ class Printer {
     );
   }
 
+  Future<PrinterStatus> _getBluetoothPreferenceNative(
+    BluetoothPreference btPre,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        final result = await session.getBluetoothPreference(
+          timeout: config.settings.statusTimeout,
+        );
+        final mapped = _toAnotherBrotherBluetoothPreference(result.preference);
+        btPre.authMode = mapped.authMode;
+        btPre.enableSsp = mapped.enableSsp;
+        btPre.powerMode = mapped.powerMode;
+        return native.PrintJobResult(
+          isSuccess: result.errorCode == native.BrotherErrorCodes.errorNone,
+          errorCode: result.errorCode,
+          status: session.lastStatus,
+          bytesTransmitted: 0,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4617,6 +4632,22 @@ BatteryInfo _toAnotherBrotherBatteryInfo(native.BatteryInfo nativeInfo) {
     chargeLevel: nativeInfo.chargeLevelPercent,
     healthLevel: nativeInfo.healthLevel,
     healthStatus: _toAnotherBrotherHealthStatus(nativeInfo.healthStatus),
+  );
+}
+
+BluetoothPreference _toAnotherBrotherBluetoothPreference(
+  native.BluetoothPreference nativePref,
+) {
+  return BluetoothPreference(
+    enableSsp: nativePref.enableSsp != null
+        ? SSP.getSsp(nativePref.enableSsp!.code)
+        : SSP.NOCHANGE,
+    powerMode: nativePref.powerSaveMode != null
+        ? PowerSaveMode.getPowerSaveMode(nativePref.powerSaveMode!.code)
+        : PowerSaveMode.NOCHANGE,
+    authMode: nativePref.authMode != null
+        ? AuthMode.getAuthMode(nativePref.authMode!.code)
+        : AuthMode.NOCHANGE,
   );
 }
 

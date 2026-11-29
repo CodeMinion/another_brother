@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:another_brother/bluetooth_preference.dart';
 import 'package:another_brother/custom_paper.dart';
 import 'package:another_brother/label_info.dart';
 import 'package:another_brother/printer_info.dart';
@@ -913,6 +914,43 @@ void main() {
       expect(fallbackInfo.batteryChargeLevel, equals(-1));
       expect(fallbackInfo.batteryHealthLevel, equals(-1));
       expect(fallbackInfo.batteryHealthStatus, equals(HealthStatus.NotInstalled));
+    });
+
+    test('getBluetoothPreference sends MW-series Bluetooth_21 SSP and PowerSaveMode inquiry commands without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/get_bt_pref_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.MW_145BT
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final btPre = BluetoothPreference();
+      final status = await printer.getBluetoothPreference(btPre);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // 1. Query SSP: ESC i a 0x01 0x55 0x0D 0x8A (1B 69 61 01 55 0D 8A) + ESC i a 0xFF (1B 69 61 FF)
+      // 2. Query PowerSaveMode: ESC i a 0x01 0x55 0x0D 0x88 (1B 69 61 01 55 0D 88) + ESC i a 0xFF (1B 69 61 FF)
+      expect(
+        writtenBytes,
+        equals(
+          Uint8List.fromList([
+            0x1B, 0x69, 0x61, 0x01, 0x55, 0x0D, 0x8A,
+            0x1B, 0x69, 0x61, 0xFF,
+            0x1B, 0x69, 0x61, 0x01, 0x55, 0x0D, 0x88,
+            0x1B, 0x69, 0x61, 0xFF,
+          ]),
+        ),
+      );
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final missingAddrStatus = await printer.getBluetoothPreference(BluetoothPreference());
+      expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
   });
 }
