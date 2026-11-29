@@ -1064,5 +1064,27 @@ void main() {
       await printer.setPrinterInfo(printInfo);
       expect(await printer.replaceTextIndex('UNSUPPORTED_MODEL', 1), isFalse);
     });
+
+    test('replaceTextName appends ^ON + ^DI named text replacement commands to active native PttSession and validates objectName', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()..printerModel = Model.QL_1110NWB;
+      await printer.setPrinterInfo(printInfo);
+
+      // Calling replaceTextName before startPTTPrint returns false
+      expect(await printer.replaceTextName('BEFORE_START', 'PRICE'), isFalse);
+
+      expect(await printer.startPTTPrint(1, 'UTF-8'), isTrue);
+      expect(await printer.replaceTextName('\$9.99', 'PRICE'), isTrue);
+      expect(await printer.replaceTextName('ITEM_A', '12345678901234567890'), isTrue);
+
+      // Empty or > 20 byte objectName returns false
+      expect(await printer.replaceTextName('EMPTY_NAME', ''), isFalse);
+      expect(await printer.replaceTextName('TOO_LONG_NAME', '123456789012345678901'), isFalse);
+
+      // Calling replaceTextName when model is switched to an unsupported PTT model returns false
+      printInfo.printerModel = Model.MW_145BT;
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.replaceTextName('UNSUPPORTED_MODEL', 'PRICE'), isFalse);
+    });
   });
 }

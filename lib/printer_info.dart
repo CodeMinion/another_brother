@@ -3216,16 +3216,7 @@ class Printer {
   /// Replaces the text in an object of a P-touch Template,
   /// specified by the object's name.
   Future<bool> replaceTextName(String data, String objectName) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "data": data,
-      "objectName": objectName,
-    };
-
-    final bool success = await _channel.invokeMethod("replaceTextName", params);
-
-    return success;
+    return _replaceTextNameNative(data, objectName, mPrinterInfo);
   }
 
   /// Transmits command and print data used to print a P-touch Template.
@@ -4192,6 +4183,43 @@ class Printer {
         index,
         data,
         encoding: _resolveNativePttEncoding(charEncode),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _replaceTextNameNative(
+    String data,
+    String objectName,
+    PrinterInfo info,
+  ) async {
+    final modelId = _toNativeModelId(info.printerModel);
+    if (modelId == native.ModelRegistry.fallbackModelId ||
+        !_isNativeTemplatePrintSupported(modelId)) {
+      return false;
+    }
+
+    if (objectName.isEmpty) {
+      return false;
+    }
+
+    final pttSession = _pttSession;
+    if (pttSession == null || pttSession.activeTemplateId == null) {
+      return false;
+    }
+
+    try {
+      final encoding = _resolveNativePttEncoding(charEncode);
+      final objectNameBytes = Uint8List.fromList(encoding.encode(objectName));
+      if (objectNameBytes.length > 20) {
+        return false;
+      }
+      pttSession.replaceTextByName(
+        objectName,
+        data,
+        encoding: encoding,
       );
       return true;
     } catch (_) {
