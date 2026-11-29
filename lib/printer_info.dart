@@ -3270,12 +3270,7 @@ class Printer {
   /// Ends a communication with the printer.
   /// Note: This does not seem to impact printing.
   Future<bool> endCommunication() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final bool result = await _channel.invokeMethod("endCommunication", params);
-
-    print("Print Result: ${result} ");
-    return result;
+    return _endCommunicationNative();
   }
 
   /// Cancel printing. Invalid while sending data.
@@ -4362,6 +4357,21 @@ class Printer {
       return session.transport.isConnected;
     } catch (_) {
       _activeSession = null;
+      return false;
+    }
+  }
+
+  Future<bool> _endCommunicationNative() async {
+    final session = _activeSession;
+    _activeSession = null;
+    if (session == null) {
+      return true;
+    }
+
+    try {
+      await session.disconnect();
+      return true;
+    } catch (_) {
       return false;
     }
   }

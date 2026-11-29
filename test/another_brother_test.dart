@@ -1259,5 +1259,30 @@ void main() {
       await failingPrinter.setPrinterInfo(badInfo);
       expect(await failingPrinter.startCommunication(), isFalse);
     });
+
+    test('endCommunication disconnects persistent native PrinterSession, flushes Port.FILE output, and returns true idempotently', () async {
+      final outPrnPath = '${tempDir.path}/end_comm.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      // Calling endCommunication when no session was started returns true
+      expect(await printer.endCommunication(), isTrue);
+
+      expect(await printer.startCommunication(), isTrue);
+      final rawBytes = Uint8List.fromList([0x1B, 0x40, 0x1A]);
+      final sendStatus = await printer.sendBinary(rawBytes);
+      expect(sendStatus.errorCode, equals(ErrorCode.ERROR_NONE));
+      // Before endCommunication(), persistent _FilePrinterTransport has not flushed on disconnect yet
+      expect(await File(outPrnPath).exists(), isFalse);
+
+      expect(await printer.endCommunication(), isTrue);
+      expect(await File(outPrnPath).exists(), isTrue);
+      expect(await File(outPrnPath).readAsBytes(), equals(rawBytes));
+    });
   });
 }
