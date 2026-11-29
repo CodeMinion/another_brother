@@ -2893,6 +2893,7 @@ class Printer {
   Paper mPaper = Paper();
   String charEncode = "";
   native.PttSession? _pttSession;
+  native.PrinterSession? _activeSession;
 
   Printer();
 
@@ -3263,15 +3264,7 @@ class Printer {
   /// Note: This does not seem to impact whether a print will succeed or not
   /// on the Android side. Printing without calling this will still print.
   Future<bool> startCommunication() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final bool result = await _channel.invokeMethod(
-      "startCommunication",
-      params,
-    );
-
-    print("Print Result: ${result} ");
-    return result;
+    return _startCommunicationNative(mPrinterInfo);
   }
 
   /// Ends a communication with the printer.
@@ -4338,6 +4331,41 @@ class Printer {
     );
   }
 
+  Future<bool> _startCommunicationNative(PrinterInfo info) async {
+    final existing = _activeSession;
+    if (existing != null && existing.transport.isConnected) {
+      return true;
+    }
+
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return false;
+    }
+
+    final transport = await _createNativeTransport(
+      info,
+      modelId: config.modelId,
+      settings: config.settings,
+    );
+    if (transport == null) {
+      return false;
+    }
+
+    final session = native.PrinterSession(
+      transport: transport,
+      modelId: config.modelId,
+    );
+
+    try {
+      await session.connect();
+      _activeSession = session;
+      return session.transport.isConnected;
+    } catch (_) {
+      _activeSession = null;
+      return false;
+    }
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4352,28 +4380,38 @@ class Printer {
       return fallbackValue;
     }
 
-    final transport = await _createNativeTransport(
-      info,
-      modelId: config.modelId,
-      settings: config.settings,
-    );
-    if (transport == null) {
-      return fallbackValue;
-    }
+    final persistentSession = _activeSession;
+    final isPersistent =
+        persistentSession != null && persistentSession.transport.isConnected;
 
-    final session = native.PrinterSession(
-      transport: transport,
-      modelId: config.modelId,
-    );
+    final native.PrinterSession session;
+    if (isPersistent) {
+      session = persistentSession;
+    } else {
+      final transport = await _createNativeTransport(
+        info,
+        modelId: config.modelId,
+        settings: config.settings,
+      );
+      if (transport == null) {
+        return fallbackValue;
+      }
+      session = native.PrinterSession(
+        transport: transport,
+        modelId: config.modelId,
+      );
+    }
 
     try {
       return await action(session, config);
     } catch (_) {
       return fallbackValue;
     } finally {
-      try {
-        await session.disconnect();
-      } catch (_) {}
+      if (!isPersistent) {
+        try {
+          await session.disconnect();
+        } catch (_) {}
+      }
     }
   }
 
@@ -4489,19 +4527,27 @@ class Printer {
     )
     action,
   }) async {
-    final transport = await _createNativeTransport(
-      info,
-      modelId: config.modelId,
-      settings: config.settings,
-    );
-    if (transport == null) {
-      return PrinterStatus(errorCode: _missingTransportErrorCode(info));
-    }
+    final persistentSession = _activeSession;
+    final isPersistent =
+        persistentSession != null && persistentSession.transport.isConnected;
 
-    final session = native.PrinterSession(
-      transport: transport,
-      modelId: config.modelId,
-    );
+    final native.PrinterSession session;
+    if (isPersistent) {
+      session = persistentSession;
+    } else {
+      final transport = await _createNativeTransport(
+        info,
+        modelId: config.modelId,
+        settings: config.settings,
+      );
+      if (transport == null) {
+        return PrinterStatus(errorCode: _missingTransportErrorCode(info));
+      }
+      session = native.PrinterSession(
+        transport: transport,
+        modelId: config.modelId,
+      );
+    }
 
     try {
       final result = await action(session);
@@ -4515,9 +4561,11 @@ class Printer {
       mResult = status;
       return status;
     } finally {
-      try {
-        await session.disconnect();
-      } catch (_) {}
+      if (!isPersistent) {
+        try {
+          await session.disconnect();
+        } catch (_) {}
+      }
     }
   }
 }

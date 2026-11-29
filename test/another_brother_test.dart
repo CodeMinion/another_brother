@@ -1233,5 +1233,31 @@ void main() {
       expect(missingAddrLabelInfo.labelNameIndex, equals(-1));
       expect(missingAddrLabelInfo.labelColor, equals(LabelColor.UNSUPPORT));
     });
+
+    test('startCommunication opens a persistent native PrinterSession without MethodChannel and validates transport configuration', () async {
+      final outPrnPath = '${tempDir.path}/start_comm.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final started = await printer.startCommunication();
+      expect(started, isTrue);
+
+      // Calling startCommunication again while already connected returns true idempotently
+      expect(await printer.startCommunication(), isTrue);
+
+      // Invalid/missing transport address on a fresh Printer instance returns false
+      final failingPrinter = Printer();
+      final badInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await failingPrinter.setPrinterInfo(badInfo);
+      expect(await failingPrinter.startCommunication(), isFalse);
+    });
   });
 }
