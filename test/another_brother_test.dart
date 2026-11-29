@@ -5,7 +5,10 @@ import 'dart:ui' as ui;
 import 'package:another_brother/bluetooth_preference.dart';
 import 'package:another_brother/custom_paper.dart';
 import 'package:another_brother/label_info.dart';
+import 'package:another_brother/platform/linux/adapters/linux_printer_adapters.dart';
+import 'package:another_brother/platform/linux/delegates/linux_printer_delegates.dart';
 import 'package:another_brother/printer_info.dart';
+import 'package:another_brother_native/brother_printer.dart' as native;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1390,6 +1393,51 @@ trailer
       final nonPdfPath = '${tempDir.path}/not_a_pdf.txt';
       await File(nonPdfPath).writeAsString('Hello world, not a PDF');
       expect(await printer.getPdfFilePages(nonPdfPath), equals(0));
+    });
+
+    test('Linux/Web conditional adapters and delegates export and instantiate cleanly', () {
+      final btDiscovery = LinuxBluetoothDiscoveryService();
+      final bleDiscovery = LinuxBleDiscoveryService();
+      final wifiDiscovery = LinuxWifiDiscoveryService();
+      final usbDiscovery = LinuxUsbDiscoveryService();
+      expect(btDiscovery, isA<native.PrinterDiscoveryService>());
+      expect(bleDiscovery, isA<native.PrinterDiscoveryService>());
+      expect(wifiDiscovery, isA<native.PrinterDiscoveryService>());
+      expect(usbDiscovery, isA<native.PrinterDiscoveryService>());
+
+      const discoveredBle = native.DiscoveredPrinter(
+        modelName: 'RJ-4250WB_5113',
+        identifier: 'DC:0D:30:42:50:EC',
+        portType: native.PrinterPortType.ble,
+        metadata: <String, dynamic>{
+          'localName': 'RJ-4250WB_5113',
+          'candidateMacs': <String>['DC:0D:30:42:50:EC'],
+        },
+      );
+      final bleDelegate = LinuxBleGattDeviceDelegate.fromDiscovered(discoveredBle);
+      expect(bleDelegate, isA<native.BleGattDeviceDelegate>());
+      expect(bleDelegate.isConnected, isFalse);
+
+      final rfcommDelegate = LinuxRfcommEndpointDelegate(
+        macAddress: '00:80:77:11:10:AA',
+      );
+      expect(rfcommDelegate, isA<native.StreamEndpointDelegate>());
+      expect(rfcommDelegate.isOpen, isFalse);
+
+      const discoveredUsb = native.DiscoveredPrinter(
+        modelName: 'QL-1110NWB',
+        identifier: '/dev/bus/usb/001/009',
+        portType: native.PrinterPortType.usb,
+        metadata: <String, dynamic>{
+          'interfaceNumber': 0,
+          'altSetting': 0,
+          'epOut': 0x02,
+          'epIn': 0x81,
+        },
+      );
+      final usbDelegate = LinuxUsbDeviceDelegate.fromDiscovered(discoveredUsb);
+      expect(usbDelegate, isA<native.UsbBulkDeviceDelegate>());
+      expect(usbDelegate.isOpen, isFalse);
     });
   });
 }

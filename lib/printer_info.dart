@@ -2879,7 +2879,7 @@ class BluetoothPrinter implements ABrotherPrinter {
 }
 
 class Printer {
-  static const MethodChannel _channel = const MethodChannel('another_brother');
+  //static const MethodChannel _channel = const MethodChannel('another_brother');
 
   static final int QUALITY = 100;
   static String bytePath = "";
@@ -2944,8 +2944,9 @@ class Printer {
   }
 
   static Future<String> get platformVersion async {
-    final String version = await _channel.invokeMethod('getPlatformVersion');
-    return version;
+    throw UnimplementedError("Not yet supported.");
+    //final String version = await _channel.invokeMethod('getPlatformVersion');
+    //return version;
   }
 
   // Print the text using print settings.
@@ -2988,6 +2989,8 @@ class Printer {
   // TODO LATER - Done on the Android side in the original plugin.
   /// Print the pdf file using print settings set by setPrinterInfo. Available on Android 5.0 or later.
   Future<PrinterStatus> printPdfFile(String filepath, int pagenum) async {
+    throw UnimplementedError("Not yet supported.");
+    /*
     var params = {
       "printerId": mPrinterId,
       "printInfo": mPrinterInfo.toMap(),
@@ -2999,6 +3002,7 @@ class Printer {
     PrinterStatus status = PrinterStatus.fromMap(resultMap);
 
     return status;
+    */
   }
 
   /// Get the page count of the specified pdf file. Available on Android 5.0 or later.
@@ -3246,11 +3250,11 @@ class Printer {
     final scanTimeout = Duration(seconds: scanTimeoutSec);
 
     native.PrinterDiscoveryService? discoveryService;
-    if (UniversalPlatform.isLinux) {
-      // Note: LinuxWifiDiscoveryService uses universal_io for File('/proc/net/arp'),
+    if (UniversalPlatform.isLinux || UniversalPlatform.isWeb) {
+      // Note: On Linux, LinuxWifiDiscoveryService uses universal_io for File('/proc/net/arp'),
       // Process.run('avahi-browse'), and InternetAddress, plus raw UDP SNMP port 161
-      // sockets from WifiDiscoveryService. Raw UDP sockets, /proc/net/arp, and
-      // avahi-browse are native operations where universal_io cannot provide Web equivalents.
+      // sockets from WifiDiscoveryService. On Web (Chrome), conditional export provides
+      // the Web stub in linux_printer_adapters_web.dart.
       discoveryService = LinuxWifiDiscoveryService();
     } else if (UniversalPlatform.isAndroid) {
       // TODO(platform-android): Add Android Wi-Fi / LAN PrinterDiscoveryService (e.g. WifiDiscoveryService / NsdManager).
@@ -3263,9 +3267,6 @@ class Printer {
       return <NetPrinter>[];
     } else if (UniversalPlatform.isMacOS) {
       // TODO(platform-macos): Add macOS Wi-Fi / Bonjour PrinterDiscoveryService.
-      return <NetPrinter>[];
-    } else if (UniversalPlatform.isWeb) {
-      // TODO(platform-web): Web does not support raw UDP SNMP port 161 broadcast or mDNS socket discovery.
       return <NetPrinter>[];
     }
 
@@ -3312,10 +3313,10 @@ class Printer {
     final scanTimeout = Duration(seconds: scanTimeoutSec);
 
     native.PrinterDiscoveryService? discoveryService;
-    if (UniversalPlatform.isLinux) {
-      // Note: LinuxBluetoothDiscoveryService uses universal_io's Process.run to query
-      // BlueZ `bluetoothctl`, which is a Linux-native operation where universal_io
-      // cannot provide cross-platform or Web equivalents.
+    if (UniversalPlatform.isLinux || UniversalPlatform.isWeb) {
+      // Note: On Linux, LinuxBluetoothDiscoveryService uses universal_io's Process.run to query
+      // BlueZ `bluetoothctl`. On Web (Chrome), conditional export provides the Web Serial
+      // (`navigator.serial`) discovery service in linux_printer_adapters_web.dart.
       discoveryService = LinuxBluetoothDiscoveryService();
     } else if (UniversalPlatform.isAndroid) {
       // TODO(platform-android): Add Android BluetoothAdapter paired device PrinterDiscoveryService.
@@ -3328,9 +3329,6 @@ class Printer {
       return <BluetoothPrinter>[];
     } else if (UniversalPlatform.isMacOS) {
       // TODO(platform-macos): Add macOS IOBluetooth paired device PrinterDiscoveryService.
-      return <BluetoothPrinter>[];
-    } else if (UniversalPlatform.isWeb) {
-      // TODO(platform-web): Web does not support Bluetooth Classic (RFCOMM/SPP) device discovery.
       return <BluetoothPrinter>[];
     }
 
@@ -3346,7 +3344,9 @@ class Printer {
       final seenMacs = <String>{};
 
       for (final device in discovered) {
-        if (!_matchesBluetoothModelFilter(device.modelName, modelNames)) {
+        final isWebSerial = device.metadata['webSerial'] == true;
+        if (!isWebSerial &&
+            !_matchesBluetoothModelFilter(device.modelName, modelNames)) {
           continue;
         }
         final macKey = device.identifier.trim().toUpperCase();
@@ -3373,11 +3373,11 @@ class Printer {
     final scanTimeout = Duration(milliseconds: effectiveMs);
 
     native.PrinterDiscoveryService? discoveryService;
-    if (UniversalPlatform.isLinux) {
-      // Note: LinuxBleDiscoveryService uses universal_io's Process.run to query
-      // BlueZ `bluetoothctl scan le` and `bluetoothctl devices`/`info`, which is
-      // a Linux-native operation where universal_io cannot provide cross-platform
-      // or Web equivalents.
+    if (UniversalPlatform.isLinux || UniversalPlatform.isWeb) {
+      // Note: On Linux, LinuxBleDiscoveryService uses universal_io's Process.run to query
+      // BlueZ `bluetoothctl scan le` and `bluetoothctl devices`/`info`. On Web (Chrome),
+      // conditional export provides the Web Bluetooth (`navigator.bluetooth`) discovery
+      // service in linux_printer_adapters_web.dart.
       discoveryService = LinuxBleDiscoveryService();
     } else if (UniversalPlatform.isAndroid) {
       // TODO(platform-android): Add Android BLE PrinterDiscoveryService filtering by Brother BLE Service UUID (a76eb9e0-f3ac-4990-84cf-3a94d2426b2b).
@@ -3390,9 +3390,6 @@ class Printer {
       return <BLEPrinter>[];
     } else if (UniversalPlatform.isMacOS) {
       // TODO(platform-macos): Add macOS CoreBluetooth BLE PrinterDiscoveryService.
-      return <BLEPrinter>[];
-    } else if (UniversalPlatform.isWeb) {
-      // TODO(platform-web): Add Web Bluetooth BLE PrinterDiscoveryService if supported.
       return <BLEPrinter>[];
     }
 
@@ -3419,8 +3416,12 @@ class Printer {
           continue;
         }
         _cacheDiscoveredBlePrinter(device, localName: nameKey);
-        if (targetModelName.isNotEmpty &&
-            _matchesBluetoothModelFilter(nameKey, <String>[targetModelName])) {
+        final isWebBluetooth = device.metadata['webBluetooth'] == true;
+        if (isWebBluetooth ||
+            (targetModelName.isNotEmpty &&
+                _matchesBluetoothModelFilter(nameKey, <String>[
+                  targetModelName,
+                ]))) {
           targetMatches.add(blePrinter);
         } else if (_isLikelyBrotherBlePrinterName(nameKey)) {
           brotherMatches.add(blePrinter);
@@ -5874,7 +5875,9 @@ int _countPdfPagesFromBytes(Uint8List pdfBytes) {
   final streamStartRegex = RegExp(r'\bstream(?:\r\n|\n|\r)');
   final streamEndRegex = RegExp(r'\bendstream\b');
   final objStmTypeRegex = RegExp(r'/Type\s*/ObjStm\b');
-  final flateRegex = RegExp(r'/Filter\s*(?:/FlateDecode|\[\s*/FlateDecode\s*\])');
+  final flateRegex = RegExp(
+    r'/Filter\s*(?:/FlateDecode|\[\s*/FlateDecode\s*\])',
+  );
   final nCountRegex = RegExp(r'/N\s+(\d+)\b');
   final firstOffsetRegex = RegExp(r'/First\s+(\d+)\b');
 
@@ -5946,7 +5949,8 @@ int _countPdfPagesFromBytes(Uint8List pdfBytes) {
         final innerObjNum = headerNums[2 * i];
         final relStart = headerNums[2 * i + 1];
         final absInnerStart = firstOffset + relStart;
-        final absInnerEnd = (i + 1 < nObjects && (2 * (i + 1) + 1) < headerNums.length)
+        final absInnerEnd =
+            (i + 1 < nObjects && (2 * (i + 1) + 1) < headerNums.length)
             ? (firstOffset + headerNums[2 * (i + 1) + 1])
             : decompressedStr.length;
         if (absInnerStart >= firstOffset &&
@@ -6173,9 +6177,10 @@ Future<native.PrinterTransport?> _createNativeTransport(
         : info.getLastConnectedAddress().trim();
     if (mac.isEmpty) return null;
 
-    if (UniversalPlatform.isLinux) {
-      // Note: LinuxRfcommEndpointDelegate uses dart:ffi and Linux AF_BLUETOOTH
-      // kernel sockets (libc.so.6), where universal_io is not applicable.
+    if (UniversalPlatform.isLinux || UniversalPlatform.isWeb) {
+      // Note: On Linux, LinuxRfcommEndpointDelegate uses dart:ffi and Linux AF_BLUETOOTH
+      // kernel sockets (libc.so.6). On Web (Chrome), conditional export provides the
+      // Web Serial API (`navigator.serial`) delegate in linux_printer_delegates_web.dart.
       return native.SerialStreamPrinterTransport(
         endpoint: LinuxRfcommEndpointDelegate(macAddress: mac),
       );
@@ -6202,9 +6207,10 @@ Future<native.PrinterTransport?> _createNativeTransport(
         : info.getLastConnectedAddress().trim();
     if (localName.isEmpty && mac.isEmpty) return null;
 
-    if (UniversalPlatform.isLinux) {
-      // Note: LinuxBleGattDeviceDelegate uses Linux BlueZ D-Bus (busctl / bluetoothctl),
-      // where universal_io is not applicable.
+    if (UniversalPlatform.isLinux || UniversalPlatform.isWeb) {
+      // Note: On Linux, LinuxBleGattDeviceDelegate uses Linux BlueZ D-Bus (busctl / bluetoothctl).
+      // On Web (Chrome), conditional export provides the Web Bluetooth GATT
+      // (`navigator.bluetooth`) delegate in linux_printer_delegates_web.dart.
       native.DiscoveredPrinter? matched = _lookupCachedBlePrinter(
         localName: localName,
         mac: mac,
@@ -6227,7 +6233,7 @@ Future<native.PrinterTransport?> _createNativeTransport(
             final macMatch =
                 mac.isNotEmpty &&
                 d.identifier.toUpperCase() == mac.toUpperCase();
-            if (macMatch || nameMatch) {
+            if (macMatch || nameMatch || d.metadata['webBluetooth'] == true) {
               matched = d;
               break;
             }
@@ -6240,7 +6246,7 @@ Future<native.PrinterTransport?> _createNativeTransport(
         bleDelegate = LinuxBleGattDeviceDelegate.fromDiscovered(matched);
       } else {
         bleDelegate = LinuxBleGattDeviceDelegate(
-          macAddress: mac,
+          macAddress: mac.isNotEmpty ? mac : localName,
           localName: localName.isNotEmpty ? localName : null,
         );
       }
@@ -6262,9 +6268,11 @@ Future<native.PrinterTransport?> _createNativeTransport(
   }
 
   if (info.port == Port.USB) {
-    if (UniversalPlatform.isLinux) {
-      // Note: LinuxUsbDiscoveryService and LinuxUsbDeviceDelegate use Linux sysfs/usbfs
-      // (/dev/bus/usb/* and /dev/usb/lp*) and dart:ffi ioctl calls, where universal_io is not applicable.
+    if (UniversalPlatform.isLinux || UniversalPlatform.isWeb) {
+      // Note: On Linux, LinuxUsbDiscoveryService and LinuxUsbDeviceDelegate use Linux sysfs/usbfs
+      // (/dev/bus/usb/* and /dev/usb/lp*) and dart:ffi ioctl calls. On Web (Chrome),
+      // conditional export provides the WebUSB (`navigator.usb`) discovery service and
+      // bulk transfer delegate in linux_printer_adapters_web.dart / linux_printer_delegates_web.dart.
       final discovered = await LinuxUsbDiscoveryService()
           .discover(timeout: connectTimeout)
           .toList();
