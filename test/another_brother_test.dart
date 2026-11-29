@@ -993,5 +993,36 @@ void main() {
       final missingAddrStatus = await printer.updateBluetoothPreference(btPre);
       expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
+
+    test('startPTTPrint initializes native PttSession without MethodChannel and validates template key and model support', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..numberOfCopies = 3
+        ..useCopyCommandInTemplatePrint = true;
+      await printer.setPrinterInfo(printInfo);
+
+      final started = await printer.startPTTPrint(12, 'UTF-8');
+      expect(started, isTrue);
+      expect(printer.charEncode, equals('UTF-8'));
+
+      // Empty encoding falls back to SJIS per Brother SDK default
+      final startedDefaultEncode = await printer.startPTTPrint(5, '');
+      expect(startedDefaultEncode, isTrue);
+      expect(printer.charEncode, equals('SJIS'));
+
+      // Out-of-range template key (< 1 or > 999) returns false
+      expect(await printer.startPTTPrint(0, 'UTF-8'), isFalse);
+      expect(await printer.startPTTPrint(1000, 'UTF-8'), isFalse);
+
+      // Unsupported model / MW series (which does not support P-touch Template printing) returns false
+      printInfo.printerModel = Model.MW_145BT;
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.startPTTPrint(1, 'UTF-8'), isFalse);
+
+      printInfo.printerModel = Model.UNSUPPORTED;
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.startPTTPrint(1, 'UTF-8'), isFalse);
+    });
   });
 }

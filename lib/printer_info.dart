@@ -2891,6 +2891,7 @@ class Printer {
   String mPrinterId = new DateTime.now().millisecondsSinceEpoch.toString();
   Paper mPaper = Paper();
   String charEncode = "";
+  native.PttSession? _pttSession;
 
   Printer();
 
@@ -3196,16 +3197,7 @@ class Printer {
   /// differ from the defaults. If necessary, use the P-touch Template
   /// Setting Tool to configure the printer.
   Future<bool> startPTTPrint(int key, String encode) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "key": key,
-      "encode": encode,
-    };
-
-    final bool success = await _channel.invokeMethod("startPTTPrint", params);
-
-    return success;
+    return _startPTTPrintNative(key, encode, mPrinterInfo);
   }
 
   /// Replaces the next replaceable text in a P-touch Template.
@@ -4141,6 +4133,39 @@ class Printer {
     );
   }
 
+  Future<bool> _startPTTPrintNative(
+    int key,
+    String encode,
+    PrinterInfo info,
+  ) async {
+    final modelId = _toNativeModelId(info.printerModel);
+    if (modelId == native.ModelRegistry.fallbackModelId ||
+        !_isNativeTemplatePrintSupported(modelId)) {
+      _pttSession = null;
+      return false;
+    }
+
+    if (key < 1 || key > 999) {
+      _pttSession = null;
+      return false;
+    }
+
+    charEncode = encode.trim().isEmpty ? 'SJIS' : encode;
+
+    final pttSession = native.PttSession();
+    try {
+      pttSession.initialize(
+        key,
+        settings: _toNativeTemplatePrintSettings(key, info),
+      );
+      _pttSession = pttSession;
+      return _pttSession?.activeTemplateId == key;
+    } catch (_) {
+      _pttSession = null;
+      return false;
+    }
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4684,6 +4709,38 @@ native.BluetoothPreference _toNativeBluetoothPreference(
       btPre.powerMode.getCommand(),
     ),
     authMode: nativeAuthMode,
+  );
+}
+
+bool _isNativeTemplatePrintSupported(int modelId) {
+  final spec = native.PrinterSpec.forModel(modelId);
+  switch (spec.series) {
+    case native.PrinterSeries.ql:
+    case native.PrinterSeries.pt:
+    case native.PrinterSeries.rj:
+    case native.PrinterSeries.td:
+    case native.PrinterSeries.pj:
+      return true;
+    case native.PrinterSeries.mw:
+    case native.PrinterSeries.unknown:
+      return false;
+  }
+}
+
+native.TemplatePrintSettings _toNativeTemplatePrintSettings(
+  int key,
+  PrinterInfo info,
+) {
+  final copies =
+      (info.useCopyCommandInTemplatePrint && info.numberOfCopies > 0)
+      ? info.numberOfCopies
+      : 1;
+  return native.TemplatePrintSettings(
+    templateKey: key,
+    copies: copies,
+    autoCut: info.isAutoCut,
+    halfCut: info.isHalfCut,
+    chainPrint: !info.isCutAtEnd && !info.isLabelEndCut,
   );
 }
 
