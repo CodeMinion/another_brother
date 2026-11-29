@@ -1284,5 +1284,31 @@ void main() {
       expect(await File(outPrnPath).exists(), isTrue);
       expect(await File(outPrnPath).readAsBytes(), equals(rawBytes));
     });
+
+    test('cancel sets mCancel and sends ESC @ reset command on active native PrinterSession without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/cancel_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      // Calling cancel when no session is connected returns true and sets mCancel
+      Printer.mCancel = false;
+      expect(await printer.cancel(), isTrue);
+      expect(Printer.mCancel, isTrue);
+
+      // Calling cancel while a session is connected transmits ESC @ (1B 40)
+      Printer.mCancel = false;
+      expect(await printer.startCommunication(), isTrue);
+      expect(await printer.cancel(), isTrue);
+      expect(Printer.mCancel, isTrue);
+      expect(await printer.endCommunication(), isTrue);
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      expect(writtenBytes, equals(Uint8List.fromList([0x1B, 0x40])));
+    });
   });
 }

@@ -2894,6 +2894,7 @@ class Printer {
   String charEncode = "";
   native.PttSession? _pttSession;
   native.PrinterSession? _activeSession;
+  native.PrinterSession? _runningSession;
 
   Printer();
 
@@ -3275,10 +3276,7 @@ class Printer {
 
   /// Cancel printing. Invalid while sending data.
   Future<bool> cancel() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final bool result = await _channel.invokeMethod("cancel", params);
-    return result;
+    return _cancelNative();
   }
 
   Future<List<NetPrinter>> _getNetPrintersNative(
@@ -4376,6 +4374,19 @@ class Printer {
     }
   }
 
+  Future<bool> _cancelNative() async {
+    mCancel = true;
+    final targetSession = _runningSession ?? _activeSession;
+    if (targetSession != null) {
+      try {
+        await targetSession.cancel();
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4412,11 +4423,15 @@ class Printer {
       );
     }
 
+    _runningSession = session;
     try {
       return await action(session, config);
     } catch (_) {
       return fallbackValue;
     } finally {
+      if (identical(_runningSession, session)) {
+        _runningSession = null;
+      }
       if (!isPersistent) {
         try {
           await session.disconnect();
@@ -4559,6 +4574,8 @@ class Printer {
       );
     }
 
+    mCancel = false;
+    _runningSession = session;
     try {
       final result = await action(session);
       final status = _toAnotherBrotherPrinterStatus(result, info);
@@ -4571,6 +4588,9 @@ class Printer {
       mResult = status;
       return status;
     } finally {
+      if (identical(_runningSession, session)) {
+        _runningSession = null;
+      }
       if (!isPersistent) {
         try {
           await session.disconnect();
