@@ -3210,19 +3210,7 @@ class Printer {
   /// Replaces the text in an object of a P-touch Template, specified by
   /// its object number.
   Future<bool> replaceTextIndex(String data, int index) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "data": data,
-      "index": index,
-    };
-
-    final bool success = await _channel.invokeMethod(
-      "replaceTextIndex",
-      params,
-    );
-
-    return success;
+    return _replaceTextIndexNative(data, index, mPrinterInfo);
   }
 
   /// Replaces the text in an object of a P-touch Template,
@@ -4173,6 +4161,38 @@ class Printer {
 
     try {
       pttSession.replaceTextBytes(_encodeNativePttTextBytes(data, charEncode));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _replaceTextIndexNative(
+    String data,
+    int index,
+    PrinterInfo info,
+  ) async {
+    final modelId = _toNativeModelId(info.printerModel);
+    if (modelId == native.ModelRegistry.fallbackModelId ||
+        !_isNativeTemplatePrintSupported(modelId)) {
+      return false;
+    }
+
+    if (index < 1 || index > 99) {
+      return false;
+    }
+
+    final pttSession = _pttSession;
+    if (pttSession == null || pttSession.activeTemplateId == null) {
+      return false;
+    }
+
+    try {
+      pttSession.replaceTextByIndex(
+        index,
+        data,
+        encoding: _resolveNativePttEncoding(charEncode),
+      );
       return true;
     } catch (_) {
       return false;

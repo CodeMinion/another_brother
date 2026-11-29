@@ -1042,5 +1042,27 @@ void main() {
       await printer.setPrinterInfo(printInfo);
       expect(await printer.replaceText('UNSUPPORTED_MODEL'), isFalse);
     });
+
+    test('replaceTextIndex appends ^OS + ^DI indexed text replacement commands to active native PttSession and validates index bounds', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()..printerModel = Model.QL_1110NWB;
+      await printer.setPrinterInfo(printInfo);
+
+      // Calling replaceTextIndex before startPTTPrint returns false
+      expect(await printer.replaceTextIndex('BEFORE_START', 1), isFalse);
+
+      expect(await printer.startPTTPrint(1, 'UTF-8'), isTrue);
+      expect(await printer.replaceTextIndex('OBJECT_1', 1), isTrue);
+      expect(await printer.replaceTextIndex('OBJECT_99', 99), isTrue);
+
+      // Out-of-range object index (< 1 or > 99) returns false
+      expect(await printer.replaceTextIndex('INVALID_LOW', 0), isFalse);
+      expect(await printer.replaceTextIndex('INVALID_HIGH', 100), isFalse);
+
+      // Calling replaceTextIndex when model is switched to an unsupported PTT model returns false
+      printInfo.printerModel = Model.MW_145BT;
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.replaceTextIndex('UNSUPPORTED_MODEL', 1), isFalse);
+    });
   });
 }
