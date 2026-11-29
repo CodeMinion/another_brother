@@ -1140,5 +1140,25 @@ void main() {
       final missingAddrStatus = await printer.flushPTTPrint();
       expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
+
+    test('getNetPrinterInfo queries SNMPv1 MIB metadata without MethodChannel and returns empty NetPrinter when unreachable or blank IP', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.NET
+        ..timeout = TimeoutSetting(connectionWaitMSec: 200);
+      await printer.setPrinterInfo(printInfo);
+
+      // Empty IP returns default empty NetPrinter immediately
+      final emptyResult = await printer.getNetPrinterInfo('   ');
+      expect(emptyResult, isA<NetPrinter>());
+      expect(emptyResult.ipAddress, isEmpty);
+      expect(emptyResult.modelName, isEmpty);
+
+      // Unreachable/invalid host returns default empty NetPrinter after timeout/lookup failure
+      final unreachableResult = await printer.getNetPrinterInfo('256.256.256.256');
+      expect(unreachableResult, isA<NetPrinter>());
+      expect(unreachableResult.modelName, isEmpty);
+    });
   });
 }

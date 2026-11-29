@@ -3238,19 +3238,7 @@ class Printer {
   }
 
   Future<NetPrinter> getNetPrinterInfo(String ipAddress) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "ipAddress": ipAddress,
-    };
-
-    final Map resultMap = await _channel.invokeMethod(
-      "getNetPrinterInfo",
-      params,
-    );
-
-    final NetPrinter outPrinter = NetPrinter.fromMap(resultMap);
-    return outPrinter;
+    return _getNetPrinterInfoNative(ipAddress, mPrinterInfo);
   }
 
   /// Get the detail information of the media (for QL, PT, TD and RJ series)
@@ -4274,6 +4262,35 @@ class Printer {
     );
   }
 
+  Future<NetPrinter> _getNetPrinterInfoNative(
+    String ipAddress,
+    PrinterInfo info,
+  ) async {
+    final trimmedIp = ipAddress.trim();
+    if (trimmedIp.isEmpty) {
+      return NetPrinter();
+    }
+
+    if (UniversalPlatform.isWeb) {
+      // TODO(platform-web): Web does not support raw UDP SNMP port 161 socket queries.
+      return NetPrinter(ipAddress: trimmedIp);
+    }
+
+    final timeoutSec = info.timeout.connectionWaitMSec > 0
+        ? ((info.timeout.connectionWaitMSec / 1000).ceil().clamp(1, 10))
+        : 3;
+
+    try {
+      final nativeInfo = await native.PrinterSession.getNetPrinterInfo(
+        trimmedIp,
+        timeout: Duration(seconds: timeoutSec),
+      );
+      return _toAnotherBrotherNetPrinterFromInfo(nativeInfo);
+    } catch (_) {
+      return NetPrinter();
+    }
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4511,6 +4528,19 @@ NetPrinter _toAnotherBrotherNetPrinter(native.DiscoveredPrinter discovered) {
     macAddress: mac,
     nodeName: nodeName,
     location: location,
+  );
+}
+
+NetPrinter _toAnotherBrotherNetPrinterFromInfo(
+  native.NetPrinterInfo nativeInfo,
+) {
+  return NetPrinter(
+    modelName: nativeInfo.modelName,
+    serNo: nativeInfo.serNo,
+    ipAddress: nativeInfo.ipAddress,
+    macAddress: nativeInfo.macAddress,
+    nodeName: nativeInfo.nodeName,
+    location: nativeInfo.location,
   );
 }
 
