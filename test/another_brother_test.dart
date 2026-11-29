@@ -1024,5 +1024,23 @@ void main() {
       await printer.setPrinterInfo(printInfo);
       expect(await printer.startPTTPrint(1, 'UTF-8'), isFalse);
     });
+
+    test('replaceText appends ^DI sequential text replacement commands to active native PttSession without MethodChannel', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()..printerModel = Model.QL_1110NWB;
+      await printer.setPrinterInfo(printInfo);
+
+      // Calling replaceText before startPTTPrint returns false
+      expect(await printer.replaceText('BEFORE_START'), isFalse);
+
+      expect(await printer.startPTTPrint(1, 'UTF-8'), isTrue);
+      expect(await printer.replaceText('FIRST_ITEM'), isTrue);
+      expect(await printer.replaceText('SECOND_ITEM'), isTrue);
+
+      // Calling replaceText when model is switched to an unsupported PTT model returns false
+      printInfo.printerModel = Model.MW_145BT;
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.replaceText('UNSUPPORTED_MODEL'), isFalse);
+    });
   });
 }

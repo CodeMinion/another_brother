@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui';
 
@@ -3203,15 +3204,7 @@ class Printer {
   /// Replaces the next replaceable text in a P-touch Template.
   /// Text strings are replaced in order of small object number.
   Future<bool> replaceText(String data) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "data": data,
-    };
-
-    final bool success = await _channel.invokeMethod("replaceText", params);
-
-    return success;
+    return _replaceTextNative(data, mPrinterInfo);
   }
 
   /// Replaces the text in an object of a P-touch Template, specified by
@@ -4166,6 +4159,26 @@ class Printer {
     }
   }
 
+  Future<bool> _replaceTextNative(String data, PrinterInfo info) async {
+    final modelId = _toNativeModelId(info.printerModel);
+    if (modelId == native.ModelRegistry.fallbackModelId ||
+        !_isNativeTemplatePrintSupported(modelId)) {
+      return false;
+    }
+
+    final pttSession = _pttSession;
+    if (pttSession == null || pttSession.activeTemplateId == null) {
+      return false;
+    }
+
+    try {
+      pttSession.replaceTextBytes(_encodeNativePttTextBytes(data, charEncode));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4742,6 +4755,31 @@ native.TemplatePrintSettings _toNativeTemplatePrintSettings(
     halfCut: info.isHalfCut,
     chainPrint: !info.isCutAtEnd && !info.isLabelEndCut,
   );
+}
+
+Encoding _resolveNativePttEncoding(String encode) {
+  final normalized = encode.trim().toLowerCase();
+  if (normalized == 'utf-8' || normalized == 'utf8') {
+    return utf8;
+  }
+  if (normalized == 'us-ascii' || normalized == 'ascii') {
+    return ascii;
+  }
+  if (normalized == 'iso-8859-1' ||
+      normalized == 'latin1' ||
+      normalized == 'latin-1') {
+    return latin1;
+  }
+  return Encoding.getByName(encode.trim()) ?? utf8;
+}
+
+Uint8List _encodeNativePttTextBytes(String text, String encode) {
+  final encoding = _resolveNativePttEncoding(encode);
+  try {
+    return Uint8List.fromList(encoding.encode(text));
+  } catch (_) {
+    return Uint8List.fromList(utf8.encode(text));
+  }
 }
 
 bool _isLikelyBrotherBlePrinterName(String localName) {
