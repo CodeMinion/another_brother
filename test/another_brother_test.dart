@@ -952,5 +952,46 @@ void main() {
       final missingAddrStatus = await printer.getBluetoothPreference(BluetoothPreference());
       expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
     });
+
+    test('updateBluetoothPreference sends MW-series Bluetooth_21 setting change commands without MethodChannel', () async {
+      final outPrnPath = '${tempDir.path}/update_bt_pref_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.MW_145BT
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final btPre = BluetoothPreference(
+        enableSsp: SSP.DISABLE,
+        powerMode: PowerSaveMode.ECO_MODE,
+      );
+      final status = await printer.updateBluetoothPreference(btPre);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      // ESC i a 0x01 (1B 69 61 01) + SSP=DISABLE (55 0D 0A 31) + PowerSaveMode=ECO_MODE (55 0D 08 02)
+      // + Commit (55 0D 03) + ESC i a 0xFF (1B 69 61 FF)
+      expect(
+        writtenBytes,
+        equals(
+          Uint8List.fromList([
+            0x1B, 0x69, 0x61, 0x01,
+            0x55, 0x0D, 0x0A, 0x31,
+            0x55, 0x0D, 0x08, 0x02,
+            0x55, 0x0D, 0x03,
+            0x1B, 0x69, 0x61, 0xFF,
+          ]),
+        ),
+      );
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final missingAddrStatus = await printer.updateBluetoothPreference(btPre);
+      expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
+    });
   });
 }

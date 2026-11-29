@@ -3186,19 +3186,7 @@ class Printer {
   Future<PrinterStatus> updateBluetoothPreference(
     BluetoothPreference btPre,
   ) async {
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "btPre": btPre.toMap(),
-    };
-
-    final Map resultMap = await _channel.invokeMethod(
-      "updateBluetoothPreference",
-      params,
-    );
-
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-    return status;
+    return _updateBluetoothPreferenceNative(btPre, mPrinterInfo);
   }
 
   /// Start creating the command and print data string for a P-touch Template.
@@ -4123,6 +4111,36 @@ class Printer {
     );
   }
 
+  Future<PrinterStatus> _updateBluetoothPreferenceNative(
+    BluetoothPreference btPre,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final nativePref = _toNativeBluetoothPreference(btPre);
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        final result = await session.updateBluetoothPreference(
+          nativePref,
+          timeout: config.settings.statusTimeout,
+        );
+        return native.PrintJobResult(
+          isSuccess: result.errorCode == native.BrotherErrorCodes.errorNone,
+          errorCode: result.errorCode,
+          status: session.lastStatus,
+          bytesTransmitted: result.bytesSent.length,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4648,6 +4666,24 @@ BluetoothPreference _toAnotherBrotherBluetoothPreference(
     authMode: nativePref.authMode != null
         ? AuthMode.getAuthMode(nativePref.authMode!.code)
         : AuthMode.NOCHANGE,
+  );
+}
+
+native.BluetoothPreference _toNativeBluetoothPreference(
+  BluetoothPreference btPre,
+) {
+  final hasExplicitSsp = btPre.enableSsp != SSP.NOCHANGE;
+  final native.BtAuthMode? nativeAuthMode =
+      (hasExplicitSsp && btPre.authMode == AuthMode.AUTH_NO_ENC_NO)
+      ? null
+      : native.BtAuthMode.fromCommand(btPre.authMode.getCommand());
+
+  return native.BluetoothPreference(
+    enableSsp: native.BtSsp.fromCommand(btPre.enableSsp.getCommand()),
+    powerSaveMode: native.BtPowerSaveMode.fromCommand(
+      btPre.powerMode.getCommand(),
+    ),
+    authMode: nativeAuthMode,
   );
 }
 
