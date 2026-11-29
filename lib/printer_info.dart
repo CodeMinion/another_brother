@@ -3250,14 +3250,7 @@ class Printer {
   /// Retrieves the label information from the printer.
   /// Available for QL and PT series only.
   Future<LabelInfo> getLabelInfo() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final Map resultMap = await _channel.invokeMethod("getLabelInfo", params);
-
-    print("Label Info: $resultMap");
-
-    final LabelInfo outLabel = LabelInfo.fromMap(resultMap);
-    return outLabel;
+    return _getLabelInfoNative(mPrinterInfo);
   }
 
   /// Discover printers which are connectable via BLE. Available
@@ -4316,6 +4309,35 @@ class Printer {
     );
   }
 
+  Future<LabelInfo> _getLabelInfoNative(PrinterInfo info) async {
+    final modelId = _toNativeModelId(info.printerModel);
+    if (modelId == native.ModelRegistry.fallbackModelId) {
+      return LabelInfo();
+    }
+
+    final spec = native.PrinterSpec.forModel(modelId);
+    if (spec.series != native.PrinterSeries.ql &&
+        spec.series != native.PrinterSeries.pt) {
+      return LabelInfo();
+    }
+
+    return _executeNativeSessionQuery<LabelInfo>(
+      info,
+      fallbackValue: LabelInfo(),
+      action: (session, config) async {
+        final status = await session.checkStatus(
+          mode: config.settings.statusParseMode,
+          timeout: config.settings.statusTimeout,
+        );
+        return _toAnotherBrotherLabelInfo(
+          status,
+          info,
+          spec: spec,
+        );
+      },
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4601,6 +4623,71 @@ LabelParam _toAnotherBrotherLabelParam(
     ..isHalfCut = info.isHalfCut && spec.halfCutSupported
     ..isSpecialTape = info.isSpecialTape
     ..isCutMark = info.isCutMark;
+}
+
+LabelColor _resolveNativeStatusLabelColor(native.PrinterStatus status) {
+  final raw = status.rawBytes;
+  if (raw.length > 24 && raw[24] != 0) {
+    final color = LabelColor.valueFromID(raw[24]);
+    if (color != LabelColor.UNSUPPORT) {
+      return color;
+    }
+  }
+  return LabelColor.WHITE;
+}
+
+LabelColor _resolveNativeStatusLabelFontColor(native.PrinterStatus status) {
+  final raw = status.rawBytes;
+  if (raw.length > 25 && raw[25] != 0) {
+    if (raw[25] == 0x81) {
+      return LabelColor.RED;
+    }
+    if (raw[25] == 0x01) {
+      return LabelColor.BLACK;
+    }
+    final color = LabelColor.valueFromID(raw[25]);
+    if (color != LabelColor.UNSUPPORT) {
+      return color;
+    }
+  }
+  return LabelColor.BLACK;
+}
+
+LabelInfo _toAnotherBrotherLabelInfo(
+  native.PrinterStatus status,
+  PrinterInfo info, {
+  required native.PrinterSpec spec,
+}) {
+  final raw = status.rawBytes;
+  final inkColorByte = raw.length > 25 ? raw[25] : 0;
+  final detectedPaper = native.PaperDatabase.detectLoadedPaper(
+    spec.modelId,
+    mediaWidthMm: status.mediaWidthMm,
+    mediaLengthMm: status.mediaLengthMm,
+    mediaType: status.mediaType,
+    inkColorByte: inkColorByte,
+  );
+
+  int labelNameIndex = -1;
+  if (detectedPaper != null) {
+    final order = info.printerModel.getLabelOrder(detectedPaper.paperId);
+    if (order >= 0 && order != 255) {
+      labelNameIndex = order;
+    }
+  }
+
+  return LabelInfo(
+    labelNameIndex: labelNameIndex,
+    isAutoCut: info.isAutoCut && spec.autoCutSupported,
+    isEndCut:
+        (info.isCutAtEnd || info.isLabelEndCut) && spec.chainPrintSupported,
+    isHalfCut: info.isHalfCut && spec.halfCutSupported,
+    isSpecialTape: info.isSpecialTape,
+    isCutMark: info.isCutMark,
+    labelColor: _resolveNativeStatusLabelColor(status),
+    labelFontColor: _resolveNativeStatusLabelFontColor(status),
+    labelType: status.mediaType,
+  );
 }
 
 BluetoothPrinter _toAnotherBrotherBluetoothPrinter(

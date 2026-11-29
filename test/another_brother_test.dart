@@ -1192,5 +1192,46 @@ void main() {
       expect(pjParam.labelWidth, equals(0));
       expect(pjParam.imageAreaWidth, equals(0));
     });
+
+    test('getLabelInfo queries 32-byte hardware status via ESC i S without MethodChannel and resolves loaded QL/PT LabelInfo', () async {
+      final outPrnPath = '${tempDir.path}/get_label_info_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(printInfo);
+
+      final labelInfo = await printer.getLabelInfo();
+      expect(labelInfo, isA<LabelInfo>());
+      expect(
+        labelInfo.labelNameIndex,
+        equals(QL1100.ordinalFromID(QL1100.W103.getId())),
+      );
+      expect(labelInfo.labelColor, equals(LabelColor.WHITE));
+      expect(labelInfo.labelFontColor, equals(LabelColor.BLACK));
+      expect(labelInfo.labelType, equals(0x0A));
+
+      // Non-QL/PT series (e.g. RJ-4250WB) returns default LabelInfo immediately per API specification
+      final rjInfo = PrinterInfo()
+        ..printerModel = Model.RJ_4250WB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(rjInfo);
+      final rjLabelInfo = await printer.getLabelInfo();
+      expect(rjLabelInfo.labelNameIndex, equals(-1));
+      expect(rjLabelInfo.labelColor, equals(LabelColor.UNSUPPORT));
+
+      // Missing transport address returns default LabelInfo
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final missingAddrLabelInfo = await printer.getLabelInfo();
+      expect(missingAddrLabelInfo.labelNameIndex, equals(-1));
+      expect(missingAddrLabelInfo.labelColor, equals(LabelColor.UNSUPPORT));
+    });
   });
 }
