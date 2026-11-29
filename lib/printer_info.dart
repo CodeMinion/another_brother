@@ -3244,12 +3244,7 @@ class Printer {
   /// Get the detail information of the media (for QL, PT, TD and RJ series)
   /// specified by setPrinterInfo.
   Future<LabelParam> getLabelParam() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final Map resultMap = await _channel.invokeMethod("getLabelParam", params);
-
-    final LabelParam outLabel = LabelParam.fromMap(resultMap);
-    return outLabel;
+    return _getLabelParamNative(mPrinterInfo);
   }
 
   /// Retrieves the label information from the printer.
@@ -4291,6 +4286,36 @@ class Printer {
     }
   }
 
+  Future<LabelParam> _getLabelParamNative(PrinterInfo info) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return LabelParam();
+    }
+
+    final spec = native.PrinterSpec.forModel(config.modelId);
+    if (spec.series != native.PrinterSeries.ql &&
+        spec.series != native.PrinterSeries.pt &&
+        spec.series != native.PrinterSeries.td &&
+        spec.series != native.PrinterSeries.rj) {
+      return LabelParam();
+    }
+
+    if ((spec.series == native.PrinterSeries.rj ||
+            spec.series == native.PrinterSeries.td) &&
+        (config.settings.customPaperCommandBytes == null ||
+            config.settings.customPaperCommandBytes!.isEmpty) &&
+        config.settings.customPaperInfo == null) {
+      return LabelParam();
+    }
+
+    final profile = _resolveEffectivePaperProfile(config.settings);
+    return _toAnotherBrotherLabelParam(
+      profile,
+      spec: spec,
+      info: info,
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4542,6 +4567,40 @@ NetPrinter _toAnotherBrotherNetPrinterFromInfo(
     nodeName: nativeInfo.nodeName,
     location: nativeInfo.location,
   );
+}
+
+LabelParam _toAnotherBrotherLabelParam(
+  native.PaperProfile profile, {
+  required native.PrinterSpec spec,
+  required PrinterInfo info,
+}) {
+  final isPvcTube =
+      spec.series == native.PrinterSeries.pt &&
+      profile.paperId >= 29 &&
+      profile.paperId <= 36;
+  return LabelParam(
+      labelWidth: profile.physicalWidthMm,
+      labelLength: profile.physicalLengthMm,
+      paperWidth: profile.physicalWidthMm.toDouble(),
+      paperLength: profile.physicalLengthMm.toDouble(),
+      imageAreaWidth: profile.widthDots,
+      imageAreaLength: profile.lengthDots,
+      pinOffsetLeft: profile.leftPinOffsetDots,
+      pinOffsetRight: profile.rightPinOffsetDots,
+      physicalOffsetX: profile.marginLeftDots,
+      physicalOffsetY: profile.marginTopDots,
+      labelType: profile.mediaTypeByte,
+      paperID: profile.paperId,
+      paperName: profile.paperName,
+    )
+    ..headPinNum = spec.printHeadPins
+    ..tubeHeadPinNum = isPvcTube ? spec.printHeadPins : 0
+    ..isAutoCut = info.isAutoCut && spec.autoCutSupported
+    ..isEndCut =
+        (info.isCutAtEnd || info.isLabelEndCut) && spec.chainPrintSupported
+    ..isHalfCut = info.isHalfCut && spec.halfCutSupported
+    ..isSpecialTape = info.isSpecialTape
+    ..isCutMark = info.isCutMark;
 }
 
 BluetoothPrinter _toAnotherBrotherBluetoothPrinter(

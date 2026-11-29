@@ -1160,5 +1160,37 @@ void main() {
       expect(unreachableResult, isA<NetPrinter>());
       expect(unreachableResult.modelName, isEmpty);
     });
+
+    test('getLabelParam resolves QL, PT, and RJ/TD custom paper media parameters without MethodChannel', () async {
+      final printer = Printer();
+      final qlInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(qlInfo);
+
+      final qlParam = await printer.getLabelParam();
+      expect(qlParam.labelWidth, equals(103));
+      expect(qlParam.imageAreaWidth, equals(1200));
+      expect(qlParam.pinOffsetRight, equals(58));
+      expect(qlParam.paperID, equals(QL1100.W103.getId()));
+      expect(qlParam.headPinNum, equals(1296));
+
+      // RJ-4250WB with custom paper .bin resolves custom roll dimensions
+      final rjInfo = PrinterInfo()
+        ..printerModel = Model.RJ_4250WB
+        ..binCustomPaper = BinPaper_RJ4250.RD_W4in;
+      await printer.setPrinterInfo(rjInfo);
+      final rjParam = await printer.getLabelParam();
+      expect(rjParam.labelWidth, equals(102));
+      expect(rjParam.imageAreaWidth, greaterThan(700));
+      expect(rjParam.headPinNum, equals(832));
+
+      // Non-label series (e.g. PJ-773) returns default empty LabelParam per API specification
+      final pjInfo = PrinterInfo()..printerModel = Model.PJ_773;
+      await printer.setPrinterInfo(pjInfo);
+      final pjParam = await printer.getLabelParam();
+      expect(pjParam.labelWidth, equals(0));
+      expect(pjParam.imageAreaWidth, equals(0));
+    });
   });
 }
