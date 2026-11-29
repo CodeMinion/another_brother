@@ -3221,12 +3221,7 @@ class Printer {
 
   /// Transmits command and print data used to print a P-touch Template.
   Future<PrinterStatus> flushPTTPrint() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final Map resultMap = await _channel.invokeMethod("flushPTTPrint", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
+    return _flushPTTPrintNative(mPrinterInfo);
   }
 
   /// Discover printers of the given model that are connected to the
@@ -4225,6 +4220,58 @@ class Printer {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<PrinterStatus> _flushPTTPrintNative(PrinterInfo info) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      final status = PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+      mResult = status;
+      return status;
+    }
+
+    if (!_isNativeTemplatePrintSupported(config.modelId)) {
+      final status = PrinterStatus(
+        errorCode: ErrorCode.ERROR_TEMPLATE_NOT_PRINT_MODEL,
+      );
+      mResult = status;
+      return status;
+    }
+
+    final pttSession = _pttSession;
+    if (pttSession == null || pttSession.activeTemplateId == null) {
+      final status = PrinterStatus(
+        errorCode: ErrorCode.ERROR_WRONG_TEMPLATE_KEY,
+      );
+      mResult = status;
+      return status;
+    }
+
+    final copies = (!info.useCopyCommandInTemplatePrint && info.numberOfCopies > 1)
+        ? info.numberOfCopies
+        : 1;
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) async {
+        if (!session.transport.isConnected) {
+          await session.connect();
+        }
+        int totalBytesSent = 0;
+        for (int i = 0; i < copies; i++) {
+          final sentBytes = await pttSession.print(session.transport);
+          totalBytesSent += sentBytes.length;
+        }
+        return native.PrintJobResult(
+          isSuccess: true,
+          errorCode: native.BrotherErrorCodes.errorNone,
+          status: session.lastStatus,
+          bytesTransmitted: totalBytesSent,
+          stateHistory: session.stateHistory,
+        );
+      },
+    );
   }
 
   Future<T> _executeNativeSessionQuery<T>(

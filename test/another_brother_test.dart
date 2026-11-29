@@ -1086,5 +1086,59 @@ void main() {
       await printer.setPrinterInfo(printInfo);
       expect(await printer.replaceTextName('UNSUPPORTED_MODEL', 'PRICE'), isFalse);
     });
+
+    test('flushPTTPrint transmits ^II, ^TS, ^CN, ^DI, ^OS, ^ON, ^FF P-touch Template stream and validates active session and model support', () async {
+      final outPrnPath = '${tempDir.path}/flush_ptt_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath
+        ..numberOfCopies = 2
+        ..useCopyCommandInTemplatePrint = true;
+      await printer.setPrinterInfo(printInfo);
+
+      // Calling flushPTTPrint before startPTTPrint returns ERROR_WRONG_TEMPLATE_KEY
+      final uninitializedStatus = await printer.flushPTTPrint();
+      expect(
+        uninitializedStatus.errorCode,
+        equals(ErrorCode.ERROR_WRONG_TEMPLATE_KEY),
+      );
+
+      expect(await printer.startPTTPrint(12, 'UTF-8'), isTrue);
+      expect(await printer.replaceText('HELLO'), isTrue);
+      expect(await printer.replaceTextIndex('IDX3', 3), isTrue);
+      expect(await printer.replaceTextName('\$9.99', 'PRICE'), isTrue);
+
+      final flushStatus = await printer.flushPTTPrint();
+      expect(flushStatus.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final writtenBytes = await File(outPrnPath).readAsBytes();
+      final asciiStr = String.fromCharCodes(writtenBytes);
+      expect(asciiStr, startsWith('^II^TS012^CN002^DI'));
+      expect(asciiStr, contains('^OS03^DI'));
+      expect(asciiStr, contains('^ONPRICE\x00^DI'));
+      expect(asciiStr, endsWith('^FF'));
+
+      // Unsupported PTT model (MW series) returns ERROR_TEMPLATE_NOT_PRINT_MODEL
+      printInfo.printerModel = Model.MW_145BT;
+      await printer.setPrinterInfo(printInfo);
+      final unsupportedModelStatus = await printer.flushPTTPrint();
+      expect(
+        unsupportedModelStatus.errorCode,
+        equals(ErrorCode.ERROR_TEMPLATE_NOT_PRINT_MODEL),
+      );
+
+      // Missing address returns ERROR_NO_ADDRESS
+      printInfo
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      expect(await printer.startPTTPrint(1, 'UTF-8'), isTrue);
+      final missingAddrStatus = await printer.flushPTTPrint();
+      expect(missingAddrStatus.errorCode, equals(ErrorCode.ERROR_NO_ADDRESS));
+    });
   });
 }
