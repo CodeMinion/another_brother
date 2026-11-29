@@ -3170,12 +3170,7 @@ class Printer {
 
   /// Retrieves the battery information of the printer.
   Future<BatteryInfo> getBatteryInfo() async {
-    var params = {"printerId": mPrinterId, "printInfo": mPrinterInfo.toMap()};
-
-    final Map resultMap = await _channel.invokeMethod("getBatteryInfo", params);
-
-    BatteryInfo info = BatteryInfo.fromMap(resultMap);
-    return info;
+    return _getBatteryInfoNative(mPrinterInfo);
   }
 
   /// Gets Bluetooth settings from the MW series. Refer to BluetoothPreference.
@@ -4096,6 +4091,23 @@ class Printer {
     );
   }
 
+  Future<BatteryInfo> _getBatteryInfoNative(PrinterInfo info) async {
+    return _executeNativeSessionQuery<BatteryInfo>(
+      info,
+      fallbackValue: BatteryInfo(),
+      action: (session, config) async {
+        final status = await session.checkStatus(
+          mode: config.settings.statusParseMode,
+          timeout: config.settings.statusTimeout,
+        );
+        final nativeBattery = await native.BatteryManager(
+          session.transport,
+        ).queryBatteryInfo(cachedStatus: status);
+        return _toAnotherBrotherBatteryInfo(nativeBattery);
+      },
+    );
+  }
+
   Future<T> _executeNativeSessionQuery<T>(
     PrinterInfo info, {
     required T fallbackValue,
@@ -4583,6 +4595,29 @@ PrinterSettingItem _toAnotherBrotherPrinterSettingItem(
     default:
       return PrinterSettingItem.UNSUPPORTED;
   }
+}
+
+HealthStatus _toAnotherBrotherHealthStatus(native.BatteryHealthStatus status) {
+  switch (status) {
+    case native.BatteryHealthStatus.excellent:
+      return HealthStatus.Excellent;
+    case native.BatteryHealthStatus.good:
+      return HealthStatus.Good;
+    case native.BatteryHealthStatus.soonToReplace:
+      return HealthStatus.ReplaceSoon;
+    case native.BatteryHealthStatus.replace:
+      return HealthStatus.ReplaceBattery;
+    case native.BatteryHealthStatus.notInstalled:
+      return HealthStatus.NotInstalled;
+  }
+}
+
+BatteryInfo _toAnotherBrotherBatteryInfo(native.BatteryInfo nativeInfo) {
+  return BatteryInfo(
+    chargeLevel: nativeInfo.chargeLevelPercent,
+    healthLevel: nativeInfo.healthLevel,
+    healthStatus: _toAnotherBrotherHealthStatus(nativeInfo.healthStatus),
+  );
 }
 
 bool _isLikelyBrotherBlePrinterName(String localName) {

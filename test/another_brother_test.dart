@@ -888,5 +888,31 @@ void main() {
       await printer.setPrinterInfo(printInfo);
       expect(await printer.getSystemReport(), isEmpty);
     });
+
+    test('getBatteryInfo queries battery telemetry via BatteryManager without MethodChannel and returns default BatteryInfo when transport is missing', () async {
+      final outPrnPath = '${tempDir.path}/battery_info_cmd.prn';
+
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = outPrnPath;
+      await printer.setPrinterInfo(printInfo);
+
+      final batteryInfo = await printer.getBatteryInfo();
+      expect(batteryInfo, isA<BatteryInfo>());
+      expect(batteryInfo.batteryChargeLevel, greaterThanOrEqualTo(0));
+      expect(batteryInfo.batteryHealthLevel, greaterThanOrEqualTo(0));
+      expect(batteryInfo.batteryHealthStatus, equals(HealthStatus.ReplaceSoon));
+
+      printInfo
+        ..port = Port.BLUETOOTH
+        ..macAddress = '';
+      await printer.setPrinterInfo(printInfo);
+      final fallbackInfo = await printer.getBatteryInfo();
+      expect(fallbackInfo.batteryChargeLevel, equals(-1));
+      expect(fallbackInfo.batteryHealthLevel, equals(-1));
+      expect(fallbackInfo.batteryHealthStatus, equals(HealthStatus.NotInstalled));
+    });
   });
 }
