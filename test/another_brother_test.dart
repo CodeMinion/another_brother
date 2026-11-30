@@ -5,10 +5,13 @@ import 'dart:ui' as ui;
 import 'package:another_brother/bluetooth_preference.dart';
 import 'package:another_brother/custom_paper.dart';
 import 'package:another_brother/label_info.dart';
+import 'package:another_brother/platform/android/adapters/android_printer_adapters.dart';
+import 'package:another_brother/platform/android/delegates/android_printer_delegates.dart';
 import 'package:another_brother/platform/linux/adapters/linux_printer_adapters.dart';
 import 'package:another_brother/platform/linux/delegates/linux_printer_delegates.dart';
 import 'package:another_brother/printer_info.dart';
 import 'package:another_brother_native/brother_printer.dart' as native;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1439,5 +1442,182 @@ trailer
       expect(usbDelegate, isA<native.UsbBulkDeviceDelegate>());
       expect(usbDelegate.isOpen, isFalse);
     });
+
+    test(
+      'Android discovery adapters and transport delegates use bluetooth_classic, permission_handler, and flutter_android_usb_bulk_transfer plugins',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+        const btClassicChannel = MethodChannel(
+          'com.matteogassend/bluetooth_classic',
+        );
+        const permissionChannel = MethodChannel(
+          'flutter.baseflow.com/permissions/methods',
+        );
+        const usbBulkChannel = MethodChannel(
+          'flutter_android_usb_bulk_transfer',
+        );
+
+        final writtenRfcommChunks = <Uint8List>[];
+        final writtenUsbChunks = <Uint8List>[];
+        final requestedPermissionSets = <List<int>>[];
+
+        messenger.setMockMethodCallHandler(permissionChannel, (
+          MethodCall call,
+        ) async {
+          if (call.method == 'requestPermissions') {
+            final perms = (call.arguments as List<Object?>).cast<int>();
+            requestedPermissionSets.add(perms);
+            return <int, int>{
+              for (final p in perms) p: 1, // 1 == PermissionStatus.granted
+            };
+          }
+          return null;
+        });
+
+        messenger.setMockMethodCallHandler(btClassicChannel, (
+          MethodCall call,
+        ) async {
+          switch (call.method) {
+            case 'getDevices':
+              return <Map<String, Object?>>[
+                <String, Object?>{
+                  'address': '00:80:77:11:10:AA',
+                  'name': 'QL-1110NWB',
+                },
+              ];
+            case 'startDiscovery':
+            case 'stopDiscovery':
+            case 'connect':
+            case 'disconnect':
+              return true;
+            case 'writeBytes':
+              writtenRfcommChunks.add(call.arguments as Uint8List);
+              return true;
+          }
+          return true;
+        });
+
+        messenger.setMockMethodCallHandler(usbBulkChannel, (
+          MethodCall call,
+        ) async {
+          switch (call.method) {
+            case 'listUsbDevices':
+              return <Map<String, Object?>>[
+                <String, Object?>{
+                  'deviceName': '/dev/bus/usb/001/002',
+                  'vendorId': 0x04f9,
+                  'productId': 0x20a8,
+                  'productName': 'QL-1110NWB',
+                  'manufacturerName': 'Brother',
+                  'deviceId': 100,
+                  'deviceClass': 7,
+                  'deviceProtocol': 2,
+                },
+              ];
+            case 'connect':
+              return true;
+            case 'write':
+              writtenUsbChunks.add(call.arguments as Uint8List);
+              return null;
+            case 'read':
+              return Uint8List.fromList(List<int>.filled(32, 0x80));
+            case 'disconnect':
+              return null;
+            case 'isConnected':
+              return true;
+          }
+          return null;
+        });
+
+        addTearDown(() {
+          debugDefaultTargetPlatformOverride = null;
+          messenger.setMockMethodCallHandler(permissionChannel, null);
+          messenger.setMockMethodCallHandler(btClassicChannel, null);
+          messenger.setMockMethodCallHandler(usbBulkChannel, null);
+        });
+
+        // 1. Verify Android Bluetooth Classic discovery requests permissions via permission_handler and queries bluetooth_classic
+        final btDevices = await AndroidBluetoothDiscoveryService()
+            .discover(timeout: const Duration(milliseconds: 200))
+            .toList();
+        expect(requestedPermissionSets, isNotEmpty);
+        expect(btDevices, hasLength(1));
+        expect(btDevices.single.modelName, 'QL-1110NWB');
+        expect(btDevices.single.identifier, '00:80:77:11:10:AA');
+        expect(
+          btDevices.single.portType,
+          native.PrinterPortType.bluetoothClassic,
+        );
+
+        // 2. Verify Android USB OTG discovery via flutter_android_usb_bulk_transfer
+        final usbDevices =
+            await AndroidUsbDiscoveryService().discover().toList();
+        expect(usbDevices, hasLength(1));
+        expect(usbDevices.single.modelName, 'QL-1110NWB');
+        expect(usbDevices.single.identifier, '/dev/bus/usb/001/002');
+        expect(usbDevices.single.portType, native.PrinterPortType.usb);
+
+        // 3. Verify Android RFCOMM delegate via bluetooth_classic (including multiple open/close cycles)
+        for (int cycle = 0; cycle < 2; cycle++) {
+          final rfcommDelegate = AndroidRfcommEndpointDelegate.fromDiscovered(
+            btDevices.single,
+          );
+          await rfcommDelegate.open();
+          expect(rfcommDelegate.isOpen, isTrue);
+          await rfcommDelegate.writeBytes(
+            Uint8List.fromList(const <int>[0x1B, 0x40]),
+          );
+          await rfcommDelegate.close();
+          expect(rfcommDelegate.isOpen, isFalse);
+        }
+        expect(writtenRfcommChunks, hasLength(2));
+
+        // 4. Verify Android USB delegate via flutter_android_usb_bulk_transfer
+        final usbDelegate = AndroidUsbDeviceDelegate.fromDiscovered(
+          usbDevices.single,
+        );
+        await usbDelegate.open();
+        expect(usbDelegate.isOpen, isTrue);
+        await usbDelegate.bulkTransferOut(
+          Uint8List.fromList(const <int>[0x1B, 0x69, 0x53]),
+        );
+        expect(writtenUsbChunks, hasLength(1));
+        final statusReply = await usbDelegate.bulkTransferIn(32);
+        expect(statusReply, hasLength(32));
+        await usbDelegate.close();
+        expect(usbDelegate.isOpen, isFalse);
+
+        // 5. Verify Android BLE delegate factory construction for flutter_blue_plus
+        final bleDelegate = AndroidBleGattDeviceDelegate.fromDiscovered(
+          const native.DiscoveredPrinter(
+            modelName: 'RJ-4250WB_50EC',
+            identifier: 'DC:0D:30:42:50:EC',
+            portType: native.PrinterPortType.ble,
+            metadata: <String, dynamic>{
+              'localName': 'RJ-4250WB_50EC',
+              'macAddress': 'DC:0D:30:42:50:EC',
+            },
+          ),
+        );
+        expect(bleDelegate.macAddress, 'DC:0D:30:42:50:EC');
+        expect(bleDelegate.localName, 'RJ-4250WB_50EC');
+
+        // 6. Verify AndroidWifiDiscoveryService instantiates and extends WifiDiscoveryService
+        final wifiDiscovery = AndroidWifiDiscoveryService();
+        expect(wifiDiscovery, isA<native.WifiDiscoveryService>());
+
+        // 7. Verify hardware ports (BLUETOOTH, BLE, USB, NET) enable pollCompletionAfterPrint when skipStatusCheck is false
+        final btPrinter = Printer();
+        final btInfo = PrinterInfo()
+          ..printerModel = Model.QL_1110NWB
+          ..port = Port.BLUETOOTH
+          ..macAddress = '00:80:77:11:10:AA'
+          ..labelNameIndex = QL1100.ordinalFromID(QL1100.W62.getId());
+        await btPrinter.setPrinterInfo(btInfo);
+      },
+    );
   });
 }

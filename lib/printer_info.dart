@@ -11,6 +11,8 @@ import 'package:universal_platform/universal_platform.dart';
 import 'custom_paper.dart';
 import "label_info.dart";
 import 'bluetooth_preference.dart';
+import 'platform/android/adapters/android_printer_adapters.dart';
+import 'platform/android/delegates/android_printer_delegates.dart';
 import 'platform/linux/adapters/linux_printer_adapters.dart';
 import 'platform/linux/delegates/linux_printer_delegates.dart';
 
@@ -3257,8 +3259,7 @@ class Printer {
       // the Web stub in linux_printer_adapters_web.dart.
       discoveryService = LinuxWifiDiscoveryService();
     } else if (UniversalPlatform.isAndroid) {
-      // TODO(platform-android): Add Android Wi-Fi / LAN PrinterDiscoveryService (e.g. WifiDiscoveryService / NsdManager).
-      return <NetPrinter>[];
+      discoveryService = AndroidWifiDiscoveryService();
     } else if (UniversalPlatform.isIOS) {
       // TODO(platform-ios): Add iOS Wi-Fi / Bonjour PrinterDiscoveryService.
       return <NetPrinter>[];
@@ -3319,8 +3320,7 @@ class Printer {
       // (`navigator.serial`) discovery service in linux_printer_adapters_web.dart.
       discoveryService = LinuxBluetoothDiscoveryService();
     } else if (UniversalPlatform.isAndroid) {
-      // TODO(platform-android): Add Android BluetoothAdapter paired device PrinterDiscoveryService.
-      return <BluetoothPrinter>[];
+      discoveryService = AndroidBluetoothDiscoveryService();
     } else if (UniversalPlatform.isIOS) {
       // TODO(platform-ios): Add iOS ExternalAccessory (MFi) connected/paired Bluetooth PrinterDiscoveryService.
       return <BluetoothPrinter>[];
@@ -3380,8 +3380,7 @@ class Printer {
       // service in linux_printer_adapters_web.dart.
       discoveryService = LinuxBleDiscoveryService();
     } else if (UniversalPlatform.isAndroid) {
-      // TODO(platform-android): Add Android BLE PrinterDiscoveryService filtering by Brother BLE Service UUID (a76eb9e0-f3ac-4990-84cf-3a94d2426b2b).
-      return <BLEPrinter>[];
+      discoveryService = AndroidBleDiscoveryService();
     } else if (UniversalPlatform.isIOS) {
       // TODO(platform-ios): Add iOS CoreBluetooth BLE PrinterDiscoveryService filtering by Brother BLE Service UUID (a76eb9e0-f3ac-4990-84cf-3a94d2426b2b).
       return <BLEPrinter>[];
@@ -5412,7 +5411,7 @@ native.PrintSettings _toNativePrintSettings(
     feedMarginDots: feedMarginDots,
     copies: info.numberOfCopies > 0 ? info.numberOfCopies : 1,
     verifyStatusBeforePrint: !info.skipStatusCheck,
-    pollCompletionAfterPrint: false,
+    pollCompletionAfterPrint: !info.skipStatusCheck && info.port != Port.FILE,
     statusTimeout: Duration(seconds: timeoutSec.clamp(1, 30)),
     pjDensity: info.pjDensity.clamp(0, 10),
     pjSpeed: info.pjSpeed.clamp(0, 5),
@@ -6185,8 +6184,9 @@ Future<native.PrinterTransport?> _createNativeTransport(
         endpoint: LinuxRfcommEndpointDelegate(macAddress: mac),
       );
     } else if (UniversalPlatform.isAndroid) {
-      // TODO(platform-android): Add Android Bluetooth Classic (RFCOMM/SPP) StreamEndpointDelegate.
-      return null;
+      return native.SerialStreamPrinterTransport(
+        endpoint: AndroidRfcommEndpointDelegate(macAddress: mac),
+      );
     } else if (UniversalPlatform.isIOS) {
       // TODO(platform-ios): Add iOS ExternalAccessory (MFi) Bluetooth Classic StreamEndpointDelegate.
       return null;
@@ -6252,8 +6252,46 @@ Future<native.PrinterTransport?> _createNativeTransport(
       }
       return native.BlePrinterTransport(device: bleDelegate, mtuChunkSize: 500);
     } else if (UniversalPlatform.isAndroid) {
-      // TODO(platform-android): Add Android BLE BleGattDeviceDelegate (e.g. via flutter_blue_plus).
-      return null;
+      native.DiscoveredPrinter? matched = _lookupCachedBlePrinter(
+        localName: localName,
+        mac: mac,
+      );
+      if (matched == null && (mac.isEmpty || localName.isNotEmpty)) {
+        try {
+          final discovered = await AndroidBleDiscoveryService()
+              .discover(timeout: connectTimeout)
+              .toList();
+          for (final d in discovered) {
+            final dLocalName =
+                (d.metadata['localName'] as String?) ?? d.modelName;
+            _cacheDiscoveredBlePrinter(d, localName: dLocalName);
+            final nameMatch =
+                localName.isNotEmpty &&
+                (dLocalName.toUpperCase().contains(localName.toUpperCase()) ||
+                    d.modelName.toUpperCase().contains(
+                      localName.toUpperCase(),
+                    ));
+            final macMatch =
+                mac.isNotEmpty &&
+                d.identifier.toUpperCase() == mac.toUpperCase();
+            if (macMatch || nameMatch) {
+              matched = d;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+
+      final AndroidBleGattDeviceDelegate bleDelegate;
+      if (matched != null) {
+        bleDelegate = AndroidBleGattDeviceDelegate.fromDiscovered(matched);
+      } else {
+        bleDelegate = AndroidBleGattDeviceDelegate(
+          macAddress: mac.isNotEmpty ? mac : localName,
+          localName: localName.isNotEmpty ? localName : null,
+        );
+      }
+      return native.BlePrinterTransport(device: bleDelegate, mtuChunkSize: 500);
     } else if (UniversalPlatform.isIOS) {
       // TODO(platform-ios): Add iOS CoreBluetooth BleGattDeviceDelegate (e.g. via flutter_blue_plus).
       return null;
@@ -6287,8 +6325,19 @@ Future<native.PrinterTransport?> _createNativeTransport(
         device: LinuxUsbDeviceDelegate.fromDiscovered(selected),
       );
     } else if (UniversalPlatform.isAndroid) {
-      // TODO(platform-android): Add Android UsbManager UsbBulkDeviceDelegate.
-      return null;
+      final discovered = await AndroidUsbDiscoveryService()
+          .discover(timeout: connectTimeout)
+          .toList();
+      if (discovered.isEmpty) return null;
+
+      final targetName = info.printerModel.getName().toUpperCase();
+      final selected = discovered.firstWhere(
+        (d) => d.modelName.toUpperCase().contains(targetName),
+        orElse: () => discovered.first,
+      );
+      return native.UsbPrinterTransport(
+        device: AndroidUsbDeviceDelegate.fromDiscovered(selected),
+      );
     } else if (UniversalPlatform.isIOS) {
       // TODO(platform-ios): Add iOS USB / Lightning accessory UsbBulkDeviceDelegate if applicable.
       return null;
