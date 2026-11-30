@@ -69,19 +69,7 @@ Update AndroidManifest with the following permission:
 
 ## MacOs Setup
 
-DebugProfile.entitlements
-```
-<key>com.apple.security.network.client</key>
-	<true/>
-	<key>com.apple.security.device.bluetooth</key>
-	<true/>
-	<key>com.apple.security.device.usb</key>
-	<true/>
-	<key>com.apple.security.device.serial</key>
-	<true/>
-```
-
-ReleaseProfile.entitlements
+### DebugProfile.entitlements
 ```
 <key>com.apple.security.network.client</key>
 	<true/>
@@ -94,13 +82,52 @@ ReleaseProfile.entitlements
 ```
 
 
-Info.plist
+### ReleaseProfile.entitlements
+```
+<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.device.bluetooth</key>
+	<true/>
+	<key>com.apple.security.device.usb</key>
+	<true/>
+	<key>com.apple.security.device.serial</key>
+	<true/>
+```
+
+
+### Info.plist
 ```
 <key>NSBluetoothAlwaysUsageDescription</key>
 	<string>This app uses Bluetooth to discover and print labels on Brother Bluetooth Classic and BLE printers.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>This app uses the local network to discover and print to Brother Wi-Fi printers over SNMP and TCP port 9100.</string>
 ```
+
+## iOS Setup
+
+### Info.plist
+```
+<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>This app uses Bluetooth to discover and print to Brother label and mobile printers.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>This app uses Bluetooth to communicate with Brother label and mobile printers.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>This app uses the local network to discover and print to Brother Wi-Fi and LAN printers.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_pdl-datastream._tcp</string>
+		<string>_printer._tcp</string>
+		<string>_ipp._tcp</string>
+	</array>
+	<key>UISupportedExternalAccessoryProtocols</key>
+	<array>
+		<string>com.brother.ptcbp</string>
+		<string>com.brother.ptouch.escp</string>
+		<string>com.brother.ptouch.ptcbp</string>
+	</array>
+```
+
+# Pre 3.0.0 Configuration iOS
 
 ## iOS Info.plist
 

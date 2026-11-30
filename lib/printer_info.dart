@@ -13,6 +13,8 @@ import "label_info.dart";
 import 'bluetooth_preference.dart';
 import 'platform/android/adapters/android_printer_adapters.dart';
 import 'platform/android/delegates/android_printer_delegates.dart';
+import 'platform/ios/adapters/ios_printer_adapters.dart';
+import 'platform/ios/delegates/ios_printer_delegates.dart';
 import 'platform/linux/adapters/linux_printer_adapters.dart';
 import 'platform/linux/delegates/linux_printer_delegates.dart';
 import 'platform/macos/adapters/macos_printer_adapters.dart';
@@ -3263,8 +3265,7 @@ class Printer {
     } else if (UniversalPlatform.isAndroid) {
       discoveryService = AndroidWifiDiscoveryService();
     } else if (UniversalPlatform.isIOS) {
-      // TODO(platform-ios): Add iOS Wi-Fi / Bonjour PrinterDiscoveryService.
-      return <NetPrinter>[];
+      discoveryService = IosWifiDiscoveryService();
     } else if (UniversalPlatform.isWindows) {
       // TODO(platform-windows): Add Windows Wi-Fi / LAN PrinterDiscoveryService.
       return <NetPrinter>[];
@@ -3323,8 +3324,7 @@ class Printer {
     } else if (UniversalPlatform.isAndroid) {
       discoveryService = AndroidBluetoothDiscoveryService();
     } else if (UniversalPlatform.isIOS) {
-      // TODO(platform-ios): Add iOS ExternalAccessory (MFi) connected/paired Bluetooth PrinterDiscoveryService.
-      return <BluetoothPrinter>[];
+      discoveryService = IosBluetoothDiscoveryService();
     } else if (UniversalPlatform.isWindows) {
       // TODO(platform-windows): Add Windows WinRT / Win32 Bluetooth Classic PrinterDiscoveryService.
       return <BluetoothPrinter>[];
@@ -3341,12 +3341,31 @@ class Printer {
           .discover(timeout: scanTimeout)
           .toList();
       final matched = <BluetoothPrinter>[];
+      final iosMfiFallbacks = <BluetoothPrinter>[];
       final seenMacs = <String>{};
 
       for (final device in discovered) {
         final isWebSerial = device.metadata['webSerial'] == true;
-        if (!isWebSerial &&
-            !_matchesBluetoothModelFilter(device.modelName, modelNames)) {
+        final metaModelNumber =
+            (device.metadata['modelNumber'] as String?)?.trim() ?? '';
+        final matchesFilter = isWebSerial ||
+            _matchesBluetoothModelFilter(device.modelName, modelNames) ||
+            (metaModelNumber.isNotEmpty &&
+                _matchesBluetoothModelFilter(metaModelNumber, modelNames));
+
+        if (!matchesFilter) {
+          // On iOS, EAAccessoryManager.connectedAccessories only returns
+          // actively connected MFi accessories matching Info.plist protocols.
+          // If EAAccessory.name is generic (e.g. "Brother" or "Brother MFi Printer")
+          // and doesn't explicitly identify as a different Brother model, keep it
+          // as a fallback when no exact name match is found.
+          if (device.metadata['platform'] == 'ios' &&
+              !_matchesDifferentBrotherModel(device.modelName, modelNames)) {
+            final macKey = device.identifier.trim().toUpperCase();
+            if (macKey.isNotEmpty && seenMacs.add(macKey)) {
+              iosMfiFallbacks.add(_toAnotherBrotherBluetoothPrinter(device));
+            }
+          }
           continue;
         }
         final macKey = device.identifier.trim().toUpperCase();
@@ -3355,7 +3374,10 @@ class Printer {
         }
         matched.add(_toAnotherBrotherBluetoothPrinter(device));
       }
-      return matched;
+      if (matched.isNotEmpty) {
+        return matched;
+      }
+      return iosMfiFallbacks;
     } catch (_) {
       return <BluetoothPrinter>[];
     }
@@ -3382,8 +3404,7 @@ class Printer {
     } else if (UniversalPlatform.isAndroid) {
       discoveryService = AndroidBleDiscoveryService();
     } else if (UniversalPlatform.isIOS) {
-      // TODO(platform-ios): Add iOS CoreBluetooth BLE PrinterDiscoveryService filtering by Brother BLE Service UUID (a76eb9e0-f3ac-4990-84cf-3a94d2426b2b).
-      return <BLEPrinter>[];
+      discoveryService = IosBleDiscoveryService();
     } else if (UniversalPlatform.isWindows) {
       // TODO(platform-windows): Add Windows WinRT BLE PrinterDiscoveryService.
       return <BLEPrinter>[];
@@ -5167,6 +5188,20 @@ bool _matchesBluetoothModelFilter(
   return false;
 }
 
+bool _matchesDifferentBrotherModel(
+  String discoveredModelName,
+  List<String> targetModelNames,
+) {
+  if (_matchesBluetoothModelFilter(discoveredModelName, targetModelNames)) {
+    return false;
+  }
+  final allSpecificModels = Model.getValues()
+      .where((m) => m != Model.UNSUPPORTED)
+      .map((m) => m.getName())
+      .toList();
+  return _matchesBluetoothModelFilter(discoveredModelName, allSpecificModels);
+}
+
 int _toNativeModelId(Model model) {
   final byName = native.ModelRegistry.findByName(model.getName());
   if (byName != null) {
@@ -6189,8 +6224,9 @@ Future<native.PrinterTransport?> _createNativeTransport(
         endpoint: AndroidRfcommEndpointDelegate(macAddress: mac),
       );
     } else if (UniversalPlatform.isIOS) {
-      // TODO(platform-ios): Add iOS ExternalAccessory (MFi) Bluetooth Classic StreamEndpointDelegate.
-      return null;
+      return native.SerialStreamPrinterTransport(
+        endpoint: IosRfcommEndpointDelegate(macAddress: mac),
+      );
     } else if (UniversalPlatform.isWindows) {
       // TODO(platform-windows): Add Windows WinSock/WinRT RFCOMM StreamEndpointDelegate.
       return null;
@@ -6295,8 +6331,46 @@ Future<native.PrinterTransport?> _createNativeTransport(
       }
       return native.BlePrinterTransport(device: bleDelegate, mtuChunkSize: 500);
     } else if (UniversalPlatform.isIOS) {
-      // TODO(platform-ios): Add iOS CoreBluetooth BleGattDeviceDelegate (e.g. via flutter_blue_plus).
-      return null;
+      native.DiscoveredPrinter? matched = _lookupCachedBlePrinter(
+        localName: localName,
+        mac: mac,
+      );
+      if (matched == null && (mac.isEmpty || localName.isNotEmpty)) {
+        try {
+          final discovered = await IosBleDiscoveryService()
+              .discover(timeout: connectTimeout)
+              .toList();
+          for (final d in discovered) {
+            final dLocalName =
+                (d.metadata['localName'] as String?) ?? d.modelName;
+            _cacheDiscoveredBlePrinter(d, localName: dLocalName);
+            final nameMatch =
+                localName.isNotEmpty &&
+                (dLocalName.toUpperCase().contains(localName.toUpperCase()) ||
+                    d.modelName.toUpperCase().contains(
+                      localName.toUpperCase(),
+                    ));
+            final macMatch =
+                mac.isNotEmpty &&
+                d.identifier.toUpperCase() == mac.toUpperCase();
+            if (macMatch || nameMatch) {
+              matched = d;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+
+      final IosBleGattDeviceDelegate bleDelegate;
+      if (matched != null) {
+        bleDelegate = IosBleGattDeviceDelegate.fromDiscovered(matched);
+      } else {
+        bleDelegate = IosBleGattDeviceDelegate(
+          macAddress: mac.isNotEmpty ? mac : localName,
+          localName: localName.isNotEmpty ? localName : null,
+        );
+      }
+      return AdaptiveMtuBlePrinterTransport(device: bleDelegate);
     } else if (UniversalPlatform.isWindows) {
       // TODO(platform-windows): Add Windows WinRT BLE BleGattDeviceDelegate.
       return null;
@@ -6379,8 +6453,19 @@ Future<native.PrinterTransport?> _createNativeTransport(
         device: AndroidUsbDeviceDelegate.fromDiscovered(selected),
       );
     } else if (UniversalPlatform.isIOS) {
-      // TODO(platform-ios): Add iOS USB / Lightning accessory UsbBulkDeviceDelegate if applicable.
-      return null;
+      final discovered = await IosUsbDiscoveryService()
+          .discover(timeout: connectTimeout)
+          .toList();
+      if (discovered.isEmpty) return null;
+
+      final targetName = info.printerModel.getName().toUpperCase();
+      final selected = discovered.firstWhere(
+        (d) => d.modelName.toUpperCase().contains(targetName),
+        orElse: () => discovered.first,
+      );
+      return native.UsbPrinterTransport(
+        device: IosUsbDeviceDelegate.fromDiscovered(selected),
+      );
     } else if (UniversalPlatform.isWindows) {
       // TODO(platform-windows): Add Windows WinUSB / printer spooler UsbBulkDeviceDelegate.
       return null;
@@ -6560,5 +6645,23 @@ class _FilePrinterTransport implements native.PrinterTransport {
       }
     }
     _connected = false;
+  }
+}
+
+/// BLE transport that forwards the full outgoing buffer directly to a
+/// [native.BleGattDeviceDelegate] whose `writeCharacteristic` handles live MTU
+/// slicing (such as [IosBleGattDeviceDelegate]), avoiding 500-byte intermediate
+/// boundary remainder packets.
+class AdaptiveMtuBlePrinterTransport extends native.BlePrinterTransport {
+  AdaptiveMtuBlePrinterTransport({required super.device})
+      : super(mtuChunkSize: 500);
+
+  @override
+  Future<void> write(Uint8List data) async {
+    if (!device.isConnected) {
+      throw StateError('BLE transport not connected');
+    }
+    if (data.isEmpty) return;
+    await device.writeCharacteristic(data, withoutResponse: true);
   }
 }

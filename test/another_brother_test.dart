@@ -7,6 +7,8 @@ import 'package:another_brother/custom_paper.dart';
 import 'package:another_brother/label_info.dart';
 import 'package:another_brother/platform/android/adapters/android_printer_adapters.dart';
 import 'package:another_brother/platform/android/delegates/android_printer_delegates.dart';
+import 'package:another_brother/platform/ios/adapters/ios_printer_adapters.dart';
+import 'package:another_brother/platform/ios/delegates/ios_printer_delegates.dart';
 import 'package:another_brother/platform/linux/adapters/linux_printer_adapters.dart';
 import 'package:another_brother/platform/linux/delegates/linux_printer_delegates.dart';
 import 'package:another_brother/platform/macos/adapters/macos_printer_adapters.dart';
@@ -1781,5 +1783,208 @@ trailer
         expect(wifiDiscovery, isA<native.WifiDiscoveryService>());
       },
     );
+
+    test(
+      'iOS discovery adapters and transport delegates use flutter_classic_bluetooth MFi ExternalAccessory, permission_handler, and flutter_blue_plus',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+        const classicBtChannel = MethodChannel(
+          'flutter_classic_bluetooth/methods',
+        );
+        const permissionChannel = MethodChannel(
+          'flutter.baseflow.com/permissions/methods',
+        );
+
+        final writtenEasessionChunks = <Uint8List>[];
+        final connectedProtocols = <String>[];
+
+        messenger.setMockMethodCallHandler(permissionChannel, (
+          MethodCall call,
+        ) async {
+          if (call.method == 'requestPermissions') {
+            final perms = (call.arguments as List<Object?>).cast<int>();
+            return <int, int>{
+              for (final p in perms) p: 1, // 1 == PermissionStatus.granted
+            };
+          }
+          return null;
+        });
+
+        messenger.setMockMethodCallHandler(classicBtChannel, (
+          MethodCall call,
+        ) async {
+          switch (call.method) {
+            case 'getPairedDevices':
+              return <Map<String, Object?>>[
+                <String, Object?>{
+                  'address': '00:80:77:11:10:AA',
+                  'name': 'QL-1110NWB',
+                  'bondState': 'bonded',
+                  'type': 'classic',
+                  'uuids': <String>['com.brother.ptcbp'],
+                },
+              ];
+            case 'startDiscovery':
+            case 'stopDiscovery':
+              return null;
+            case 'connect':
+              final args = call.arguments as Map<Object?, Object?>;
+              connectedProtocols.add((args['uuid'] as String?) ?? '');
+              return <String, Object?>{'id': 7, 'address': args['address']};
+            case 'write':
+              final args = call.arguments as Map<Object?, Object?>;
+              writtenEasessionChunks.add(args['data'] as Uint8List);
+              return null;
+            case 'disconnect':
+              return null;
+          }
+          return null;
+        });
+
+        addTearDown(() {
+          debugDefaultTargetPlatformOverride = null;
+          messenger.setMockMethodCallHandler(permissionChannel, null);
+          messenger.setMockMethodCallHandler(classicBtChannel, null);
+        });
+
+        // 1. Verify iOS Bluetooth Classic MFi discovery via flutter_classic_bluetooth ExternalAccessory
+        final btDevices = await IosBluetoothDiscoveryService()
+            .discover(timeout: const Duration(milliseconds: 200))
+            .toList();
+        expect(btDevices, isNotEmpty);
+        expect(btDevices.first.modelName, 'QL-1110NWB');
+        expect(btDevices.first.identifier, '00:80:77:11:10:AA');
+        expect(
+          btDevices.first.portType,
+          native.PrinterPortType.bluetoothClassic,
+        );
+        expect(
+          btDevices.first.metadata['mfiProtocol'],
+          'com.brother.ptcbp',
+        );
+
+        // 2. Verify iOS USB/Lightning MFi ExternalAccessory discovery
+        final usbDevices = await IosUsbDiscoveryService(
+          deviceLister: () async => <Map<String, dynamic>>[
+            <String, dynamic>{
+              'deviceName': '00:80:77:11:10:AA',
+              'vendorId': 0x04f9,
+              'productId': 0x20a8,
+              'productName': 'QL-1110NWB',
+              'serialNumber': '00:80:77:11:10:AA',
+              'mfiProtocol': 'com.brother.ptcbp',
+            },
+          ],
+        ).discover().toList();
+        expect(usbDevices, hasLength(1));
+        expect(usbDevices.single.modelName, 'QL-1110NWB');
+        expect(usbDevices.single.identifier, '00:80:77:11:10:AA');
+        expect(usbDevices.single.portType, native.PrinterPortType.usb);
+
+        // 3. Verify iOS MFi EASession RFCOMM delegate via flutter_classic_bluetooth
+        for (int cycle = 0; cycle < 2; cycle++) {
+          final rfcommDelegate = IosRfcommEndpointDelegate.fromDiscovered(
+            btDevices.first,
+          );
+          await rfcommDelegate.open();
+          expect(rfcommDelegate.isOpen, isTrue);
+          expect(rfcommDelegate.mfiProtocol, 'com.brother.ptcbp');
+          expect(rfcommDelegate.activeChannel, 1);
+          await rfcommDelegate.writeBytes(
+            Uint8List.fromList(const <int>[0x1B, 0x40]),
+          );
+          await rfcommDelegate.close();
+          expect(rfcommDelegate.isOpen, isFalse);
+        }
+        expect(writtenEasessionChunks, hasLength(2));
+        expect(connectedProtocols, isNotEmpty);
+
+        // 4. Verify iOS USB/Lightning MFi delegate via flutter_classic_bluetooth EASession
+        final usbDelegate = IosUsbDeviceDelegate.fromDiscovered(
+          usbDevices.single,
+        );
+        await usbDelegate.open();
+        expect(usbDelegate.isOpen, isTrue);
+        await usbDelegate.bulkTransferOut(
+          Uint8List.fromList(const <int>[0x1B, 0x69, 0x53]),
+        );
+        expect(writtenEasessionChunks, hasLength(3));
+        await usbDelegate.close();
+        expect(usbDelegate.isOpen, isFalse);
+
+        // 5. Verify iOS BLE delegate factory construction for flutter_blue_plus (CoreBluetooth)
+        final bleDelegate = IosBleGattDeviceDelegate.fromDiscovered(
+          const native.DiscoveredPrinter(
+            modelName: 'RJ-4250WB_50EC',
+            identifier: 'DC:0D:30:42:50:EC',
+            portType: native.PrinterPortType.ble,
+            metadata: <String, dynamic>{
+              'localName': 'RJ-4250WB_50EC',
+              'macAddress': 'DC:0D:30:42:50:EC',
+            },
+          ),
+        );
+        expect(bleDelegate.macAddress, 'DC:0D:30:42:50:EC');
+        expect(bleDelegate.localName, 'RJ-4250WB_50EC');
+
+        // 6. Verify IosWifiDiscoveryService instantiates and extends WifiDiscoveryService
+        final wifiDiscovery = IosWifiDiscoveryService();
+        expect(wifiDiscovery, isA<native.WifiDiscoveryService>());
+
+        // 7. Verify AdaptiveMtuBlePrinterTransport forwards full buffers without 500-byte splitting
+        final recordedWrites = <Uint8List>[];
+        final fakeDelegate = _FakeBleGattDelegate(recordedWrites);
+        final adaptiveTransport = AdaptiveMtuBlePrinterTransport(
+          device: fakeDelegate,
+        );
+        expect(
+          () => adaptiveTransport.write(Uint8List.fromList(<int>[1, 2, 3])),
+          throwsStateError,
+        );
+        await adaptiveTransport.connect();
+        await adaptiveTransport.write(Uint8List(0));
+        expect(recordedWrites, isEmpty);
+        final payload = Uint8List.fromList(List<int>.generate(1200, (i) => i & 0xFF));
+        await adaptiveTransport.write(payload);
+        expect(recordedWrites, hasLength(1));
+        expect(recordedWrites.first.length, 1200);
+        await adaptiveTransport.disconnect();
+      },
+    );
   });
+}
+
+class _FakeBleGattDelegate extends native.BleGattDeviceDelegate {
+  final List<Uint8List> writes;
+  bool _connected = false;
+
+  _FakeBleGattDelegate(this.writes);
+
+  @override
+  bool get isConnected => _connected;
+
+  @override
+  Future<void> connect() async {
+    _connected = true;
+  }
+
+  @override
+  Future<void> disconnect() async {
+    _connected = false;
+  }
+
+  @override
+  Future<void> writeCharacteristic(
+    Uint8List chunk, {
+    bool withoutResponse = true,
+  }) async {
+    writes.add(Uint8List.fromList(chunk));
+  }
+
+  @override
+  Stream<Uint8List> get characteristicValueStream =>
+      const Stream<Uint8List>.empty();
 }
