@@ -79,7 +79,14 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
       // Ignore if Bluetooth adapter is disabled or unavailable.
     }
 
-    // 2. Also run a short discovery scan for nearby unpaired printers
+    // Matching com.brother.ptouch.sdk.connection.BluetoothConnection.getPrinterDevice():
+    // if paired/bonded Bluetooth Classic devices are already available, return them
+    // immediately without running an active radio discovery scan right before connecting.
+    if (seenMacs.isNotEmpty) {
+      return;
+    }
+
+    // 2. Fallback: run a short discovery scan if no paired devices were returned
     StreamSubscription<bt_classic.Device>? sub;
     final discoveredQueue = <DiscoveredPrinter>[];
     try {

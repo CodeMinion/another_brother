@@ -67,6 +67,41 @@ Update AndroidManifest with the following permission:
         android:required="false" />
 ```
 
+## MacOs Setup
+
+DebugProfile.entitlements
+```
+<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.device.bluetooth</key>
+	<true/>
+	<key>com.apple.security.device.usb</key>
+	<true/>
+	<key>com.apple.security.device.serial</key>
+	<true/>
+```
+
+ReleaseProfile.entitlements
+```
+<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.device.bluetooth</key>
+	<true/>
+	<key>com.apple.security.device.usb</key>
+	<true/>
+	<key>com.apple.security.device.serial</key>
+	<true/>
+```
+
+
+Info.plist
+```
+<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>This app uses Bluetooth to discover and print labels on Brother Bluetooth Classic and BLE printers.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>This app uses the local network to discover and print to Brother Wi-Fi printers over SNMP and TCP port 9100.</string>
+```
+
 ## iOS Info.plist
 
 Add the following to your Info.plist

@@ -9,6 +9,8 @@ import 'package:another_brother/platform/android/adapters/android_printer_adapte
 import 'package:another_brother/platform/android/delegates/android_printer_delegates.dart';
 import 'package:another_brother/platform/linux/adapters/linux_printer_adapters.dart';
 import 'package:another_brother/platform/linux/delegates/linux_printer_delegates.dart';
+import 'package:another_brother/platform/macos/adapters/macos_printer_adapters.dart';
+import 'package:another_brother/platform/macos/delegates/macos_printer_delegates.dart';
 import 'package:another_brother/printer_info.dart';
 import 'package:another_brother_native/brother_printer.dart' as native;
 import 'package:flutter/foundation.dart';
@@ -1617,6 +1619,166 @@ trailer
           ..macAddress = '00:80:77:11:10:AA'
           ..labelNameIndex = QL1100.ordinalFromID(QL1100.W62.getId());
         await btPrinter.setPrinterInfo(btInfo);
+      },
+    );
+
+    test(
+      'macOS discovery adapters and transport delegates use flutter_classic_bluetooth, IOKit USB, and flutter_blue_plus',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+        const classicBtChannel = MethodChannel(
+          'flutter_classic_bluetooth/methods',
+        );
+        const mockUsbChannel = MethodChannel(
+          'another_brother_native/macos_usb_mock',
+        );
+
+        final writtenRfcommChunks = <Uint8List>[];
+        final writtenUsbChunks = <Uint8List>[];
+
+        messenger.setMockMethodCallHandler(classicBtChannel, (
+          MethodCall call,
+        ) async {
+          switch (call.method) {
+            case 'getPairedDevices':
+              return <Map<String, Object?>>[
+                <String, Object?>{
+                  'address': '00:80:77:11:10:AA',
+                  'name': 'QL-1110NWB',
+                  'bondState': 'bonded',
+                  'type': 'classic',
+                  'uuids': <String>[],
+                },
+              ];
+            case 'startDiscovery':
+            case 'stopDiscovery':
+              return null;
+            case 'connect':
+              final args = call.arguments as Map<Object?, Object?>;
+              return <String, Object?>{
+                'id': 1,
+                'address': args['address'],
+              };
+            case 'write':
+              final args = call.arguments as Map<Object?, Object?>;
+              writtenRfcommChunks.add(args['data'] as Uint8List);
+              return null;
+            case 'disconnect':
+              return null;
+          }
+          return null;
+        });
+
+        messenger.setMockMethodCallHandler(mockUsbChannel, (
+          MethodCall call,
+        ) async {
+          switch (call.method) {
+            case 'connectUsb':
+              return true;
+            case 'writeUsb':
+              final args = call.arguments as Map<Object?, Object?>;
+              writtenUsbChunks.add(args['data'] as Uint8List);
+              return null;
+            case 'readUsb':
+              return Uint8List.fromList(List<int>.filled(32, 0x80));
+            case 'disconnectUsb':
+              return null;
+          }
+          return null;
+        });
+
+        addTearDown(() {
+          debugDefaultTargetPlatformOverride = null;
+          messenger.setMockMethodCallHandler(classicBtChannel, null);
+          messenger.setMockMethodCallHandler(mockUsbChannel, null);
+        });
+
+        // 1. Verify macOS Bluetooth Classic discovery via flutter_classic_bluetooth
+        final btDevices = await MacosBluetoothDiscoveryService()
+            .discover(timeout: const Duration(milliseconds: 200))
+            .toList();
+        expect(btDevices, isNotEmpty);
+        expect(btDevices.first.modelName, 'QL-1110NWB');
+        expect(btDevices.first.identifier, '00:80:77:11:10:AA');
+        expect(
+          btDevices.first.portType,
+          native.PrinterPortType.bluetoothClassic,
+        );
+
+        // 2. Verify macOS USB discovery via IOKit device lister
+        final usbDevices = await MacosUsbDiscoveryService(
+          deviceLister: () async => <Map<String, dynamic>>[
+            <String, dynamic>{
+              'deviceName': 'iokit://0x04f9:0x20a8@0x14100000',
+              'vendorId': 0x04f9,
+              'productId': 0x20a8,
+              'locationId': 0x14100000,
+              'productName': 'QL-1110NWB',
+              'serialNumber': 'A1B2C3D4',
+            },
+          ],
+        ).discover().toList();
+        expect(usbDevices, hasLength(1));
+        expect(usbDevices.single.modelName, 'QL-1110NWB');
+        expect(
+          usbDevices.single.identifier,
+          'iokit://0x04f9:0x20a8@0x14100000',
+        );
+        expect(usbDevices.single.portType, native.PrinterPortType.usb);
+
+        // 3. Verify macOS RFCOMM delegate via flutter_classic_bluetooth (including multiple open/close cycles)
+        for (int cycle = 0; cycle < 2; cycle++) {
+          final rfcommDelegate = MacosRfcommEndpointDelegate.fromDiscovered(
+            btDevices.first,
+          );
+          await rfcommDelegate.open();
+          expect(rfcommDelegate.isOpen, isTrue);
+          expect(rfcommDelegate.activeChannel, 1);
+          await rfcommDelegate.writeBytes(
+            Uint8List.fromList(const <int>[0x1B, 0x40]),
+          );
+          await rfcommDelegate.close();
+          expect(rfcommDelegate.isOpen, isFalse);
+        }
+        expect(writtenRfcommChunks, hasLength(2));
+
+        // 4. Verify macOS USB delegate
+        final usbDelegate = MacosUsbDeviceDelegate.fromDiscovered(
+          usbDevices.single,
+          channel: mockUsbChannel,
+        );
+        await usbDelegate.open();
+        expect(usbDelegate.isOpen, isTrue);
+        await usbDelegate.bulkTransferOut(
+          Uint8List.fromList(const <int>[0x1B, 0x69, 0x53]),
+        );
+        expect(writtenUsbChunks, hasLength(1));
+        final statusReply = await usbDelegate.bulkTransferIn(32);
+        expect(statusReply, hasLength(32));
+        await usbDelegate.close();
+        expect(usbDelegate.isOpen, isFalse);
+
+        // 5. Verify macOS BLE delegate factory construction for flutter_blue_plus (CoreBluetooth)
+        final bleDelegate = MacosBleGattDeviceDelegate.fromDiscovered(
+          const native.DiscoveredPrinter(
+            modelName: 'RJ-4250WB_50EC',
+            identifier: 'DC:0D:30:42:50:EC',
+            portType: native.PrinterPortType.ble,
+            metadata: <String, dynamic>{
+              'localName': 'RJ-4250WB_50EC',
+              'macAddress': 'DC:0D:30:42:50:EC',
+            },
+          ),
+        );
+        expect(bleDelegate.macAddress, 'DC:0D:30:42:50:EC');
+        expect(bleDelegate.localName, 'RJ-4250WB_50EC');
+
+        // 6. Verify MacosWifiDiscoveryService instantiates and extends WifiDiscoveryService
+        final wifiDiscovery = MacosWifiDiscoveryService();
+        expect(wifiDiscovery, isA<native.WifiDiscoveryService>());
       },
     );
   });

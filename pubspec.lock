@@ -181,6 +181,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.0.23"
+  flutter_classic_bluetooth:
+    dependency: "direct main"
+    description:
+      name: flutter_classic_bluetooth
+      sha256: "3dae879b8db36d3ef80bfa13326a9916e3d625629f7393b140e26e318dcd0fc0"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.7.6"
   flutter_test:
     dependency: "direct dev"
     description: flutter
@@ -574,4 +582,4 @@ packages:
     version: "3.1.4"
 sdks:
   dart: ">=3.14.0 <4.0.0"
-  flutter: ">=3.41.5"
+  flutter: ">=3.44.0"

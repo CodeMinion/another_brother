@@ -629,12 +629,13 @@ class _PtChainPrintBluetoothPrintPage
     printInfo.macAddress = printers.single.macAddress;
 
     printer.setPrinterInfo(printInfo);
+    
     int totalLabelsToPrint = 3;
     // We purposely print n-1 labels because we'll use the last print to cut the tape
     for (int i = 0; i < totalLabelsToPrint - 1; i++) {
       await printer.printImage(await loadImage('assets/brother_hack.png'));
     }
-
+    
     // Last print
     printInfo.isAutoCut = false;
     printInfo.isCutAtEnd = true;
