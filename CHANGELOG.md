@@ -156,3 +156,6 @@
 
 ## 3.0.1
 - Added missing Windows support.
+
+## 3.0.2
+- Adds printMultiImage to print multiple images in a row without needing the original workaround.
