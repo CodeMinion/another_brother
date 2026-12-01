@@ -153,4 +153,6 @@
 ## 3.0.0
 - Replaced Android and iOS native libraries for dart native implementation of printer protocol.
 - Adds support for: Android, iOS, MacOS, Linux, Windows and Web (Chrome Experimental).
-- 
+
+## 3.0.1
+- Added missing Windows support.

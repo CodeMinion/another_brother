@@ -458,8 +458,8 @@ class _QlBluetoothPrintPageState extends State<QlBluetoothPrintPage> {
     printInfo.isAutoCut = true;
     printInfo.port = Port.BLUETOOTH;
     // Set the label type.
-    //printInfo.labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
-    printInfo.labelNameIndex = QL1100.ordinalFromID(QL1100.W62.getId());
+    printInfo.labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+    //printInfo.labelNameIndex = QL1100.ordinalFromID(QL1100.W62.getId());
 
     // Set the printer info so we can use the SDK to get the printers.
     await printer.setPrinterInfo(printInfo);
