@@ -149,3 +149,8 @@
 
 ## 2.2.4
 - Adds 16KB support for Android. Special thanks to swapnilparmar-git for the change.
+
+## 3.0.0
+- Replaced Android and iOS native libraries for dart native implementation of printer protocol.
+- Adds support for: Android, iOS, MacOS, Linux, Windows and Web (Chrome Experimental).
+- 
