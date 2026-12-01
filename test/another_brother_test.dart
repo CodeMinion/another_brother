@@ -312,6 +312,73 @@ void main() {
       expect(prnBytes.last, equals(0x1A));
     });
 
+    test('printMultiImage prints multiple uniform-size images via native printMultiPage in a single multi-page session', () async {
+      final img1 = await _createTestImage(width: 1200, height: 8);
+      final img2 = await _createTestImage(width: 1200, height: 8);
+
+      final multiImgPrnPath = '${tempDir.path}/multi_image_uniform.prn';
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..printMode = PrintMode.ORIGINAL
+        ..isAutoCut = true
+        ..isCutAtEnd = true
+        ..port = Port.FILE
+        ..savePrnPath = multiImgPrnPath
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.printMultiImage([img1, img2]);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final prnBytes = await File(multiImgPrnPath).readAsBytes();
+      // Page 1: 350 zeroes + 6 init bytes + 36 media bytes + 8*165 raster bytes + 1 FormFeed (0x0C)
+      // Page 2: 32 media bytes (no 4-byte ESC i ! 0x00 on page 2) + 8*165 raster bytes + 1 FinalPrint (0x1A)
+      const page1EndOffset = 350 + 6 + 36 + (8 * 165);
+      expect(prnBytes.length, equals(page1EndOffset + 1 + 32 + (8 * 165) + 1));
+      expect(prnBytes[page1EndOffset], equals(0x0C));
+      expect(prnBytes.last, equals(0x1A));
+    });
+
+    test('printMultiImage supports heterogeneous image heights in a single multi-page session', () async {
+      final img1 = await _createTestImage(width: 1200, height: 8);
+      final img2 = await _createTestImage(width: 1200, height: 12);
+
+      final multiImgPrnPath = '${tempDir.path}/multi_image_heterogeneous.prn';
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..printMode = PrintMode.ORIGINAL
+        ..isAutoCut = true
+        ..isCutAtEnd = true
+        ..port = Port.FILE
+        ..savePrnPath = multiImgPrnPath
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.printMultiImage([img1, img2]);
+      expect(status.errorCode, equals(ErrorCode.ERROR_NONE));
+
+      final prnBytes = await File(multiImgPrnPath).readAsBytes();
+      const page1EndOffset = 350 + 6 + 36 + (8 * 165);
+      expect(prnBytes.length, equals(page1EndOffset + 1 + 32 + (12 * 165) + 1));
+      expect(prnBytes[page1EndOffset], equals(0x0C));
+      expect(prnBytes.last, equals(0x1A));
+    });
+
+    test('printMultiImage returns ERROR_FILE_NOT_SUPPORTED when images list is empty', () async {
+      final printer = Printer();
+      final printInfo = PrinterInfo()
+        ..printerModel = Model.QL_1110NWB
+        ..port = Port.FILE
+        ..savePrnPath = '${tempDir.path}/multi_image_empty.prn'
+        ..labelNameIndex = QL1100.ordinalFromID(QL1100.W103.getId());
+      await printer.setPrinterInfo(printInfo);
+
+      final status = await printer.printMultiImage([]);
+      expect(status.errorCode, equals(ErrorCode.ERROR_FILE_NOT_SUPPORTED));
+    });
+
     test('transfer uploads .pd3 and .blf template files and returns ERROR_FILE_NOT_FOUND when file does not exist', () async {
       // 1. .pd3 transfer: headerLen at byte[1] = 8, total = 20 bytes (body = 12 bytes)
       final pd3Data = Uint8List(20)

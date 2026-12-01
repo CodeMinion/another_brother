@@ -2989,6 +2989,12 @@ class Printer {
     return _printImageNative(image, mPrinterInfo);
   }
 
+  /// Print multiple images in a single multi-page session using print settings
+  /// set by setPrinterInfo.
+  Future<PrinterStatus> printMultiImage(List<Image> images) async {
+    return _printMultiImageNative(images, mPrinterInfo);
+  }
+
   /// Print the image files using print settings set by setPrinterInfo.
   Future<PrinterStatus> printFileList(List<String> fileList) async {
     return _printFileListNative(fileList, mPrinterInfo);
@@ -3479,6 +3485,55 @@ class Printer {
         prepared.height,
         config.settings,
       ),
+    );
+  }
+
+  Future<PrinterStatus> _printMultiImageNative(
+    List<Image> images,
+    PrinterInfo info,
+  ) async {
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    if (images.isEmpty) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED);
+    }
+
+    final preparedPages = <native.DecodedRgbaImage>[];
+    for (final image in images) {
+      final prepared = await _prepareImageForNativePrint(
+        image,
+        info,
+        settings: config.settings,
+      );
+      if (prepared == null) {
+        return PrinterStatus(errorCode: ErrorCode.ERROR_UNSUPPORTED_MEDIA);
+      }
+      preparedPages.add(prepared);
+    }
+
+    final firstPage = preparedPages.first;
+    final uniformDimensions = preparedPages.every(
+      (page) =>
+          page.width == firstPage.width && page.height == firstPage.height,
+    );
+
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) => uniformDimensions
+          ? session.printMultiPage(
+              preparedPages.map((p) => p.rgbaPixels).toList(growable: false),
+              firstPage.width,
+              firstPage.height,
+              config.settings,
+            )
+          : session.printDecodedPages(
+              preparedPages,
+              config.settings,
+            ),
     );
   }
 
