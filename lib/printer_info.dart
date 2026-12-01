@@ -19,6 +19,8 @@ import 'platform/linux/adapters/linux_printer_adapters.dart';
 import 'platform/linux/delegates/linux_printer_delegates.dart';
 import 'platform/macos/adapters/macos_printer_adapters.dart';
 import 'platform/macos/delegates/macos_printer_delegates.dart';
+import 'platform/windows/adapters/windows_printer_adapters.dart';
+import 'platform/windows/delegates/windows_printer_delegates.dart';
 
 class PaperSize implements ALabelName {
   final int _id;
@@ -3267,8 +3269,7 @@ class Printer {
     } else if (UniversalPlatform.isIOS) {
       discoveryService = IosWifiDiscoveryService();
     } else if (UniversalPlatform.isWindows) {
-      // TODO(platform-windows): Add Windows Wi-Fi / LAN PrinterDiscoveryService.
-      return <NetPrinter>[];
+      discoveryService = WindowsWifiDiscoveryService();
     } else if (UniversalPlatform.isMacOS) {
       discoveryService = MacosWifiDiscoveryService();
     }
@@ -3326,8 +3327,7 @@ class Printer {
     } else if (UniversalPlatform.isIOS) {
       discoveryService = IosBluetoothDiscoveryService();
     } else if (UniversalPlatform.isWindows) {
-      // TODO(platform-windows): Add Windows WinRT / Win32 Bluetooth Classic PrinterDiscoveryService.
-      return <BluetoothPrinter>[];
+      discoveryService = WindowsBluetoothDiscoveryService();
     } else if (UniversalPlatform.isMacOS) {
       discoveryService = MacosBluetoothDiscoveryService();
     }
@@ -3406,8 +3406,7 @@ class Printer {
     } else if (UniversalPlatform.isIOS) {
       discoveryService = IosBleDiscoveryService();
     } else if (UniversalPlatform.isWindows) {
-      // TODO(platform-windows): Add Windows WinRT BLE PrinterDiscoveryService.
-      return <BLEPrinter>[];
+      discoveryService = WindowsBleDiscoveryService();
     } else if (UniversalPlatform.isMacOS) {
       discoveryService = MacosBleDiscoveryService();
     }
@@ -6228,8 +6227,9 @@ Future<native.PrinterTransport?> _createNativeTransport(
         endpoint: IosRfcommEndpointDelegate(macAddress: mac),
       );
     } else if (UniversalPlatform.isWindows) {
-      // TODO(platform-windows): Add Windows WinSock/WinRT RFCOMM StreamEndpointDelegate.
-      return null;
+      return native.SerialStreamPrinterTransport(
+        endpoint: WindowsRfcommEndpointDelegate(macAddress: mac),
+      );
     } else if (UniversalPlatform.isMacOS) {
       return native.SerialStreamPrinterTransport(
         endpoint: MacosRfcommEndpointDelegate(macAddress: mac),
@@ -6372,8 +6372,46 @@ Future<native.PrinterTransport?> _createNativeTransport(
       }
       return AdaptiveMtuBlePrinterTransport(device: bleDelegate);
     } else if (UniversalPlatform.isWindows) {
-      // TODO(platform-windows): Add Windows WinRT BLE BleGattDeviceDelegate.
-      return null;
+      native.DiscoveredPrinter? matched = _lookupCachedBlePrinter(
+        localName: localName,
+        mac: mac,
+      );
+      if (matched == null && (mac.isEmpty || localName.isNotEmpty)) {
+        try {
+          final discovered = await WindowsBleDiscoveryService()
+              .discover(timeout: connectTimeout)
+              .toList();
+          for (final d in discovered) {
+            final dLocalName =
+                (d.metadata['localName'] as String?) ?? d.modelName;
+            _cacheDiscoveredBlePrinter(d, localName: dLocalName);
+            final nameMatch =
+                localName.isNotEmpty &&
+                (dLocalName.toUpperCase().contains(localName.toUpperCase()) ||
+                    d.modelName.toUpperCase().contains(
+                      localName.toUpperCase(),
+                    ));
+            final macMatch =
+                mac.isNotEmpty &&
+                d.identifier.toUpperCase() == mac.toUpperCase();
+            if (macMatch || nameMatch) {
+              matched = d;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+
+      final WindowsBleGattDeviceDelegate bleDelegate;
+      if (matched != null) {
+        bleDelegate = WindowsBleGattDeviceDelegate.fromDiscovered(matched);
+      } else {
+        bleDelegate = WindowsBleGattDeviceDelegate(
+          macAddress: mac.isNotEmpty ? mac : localName,
+          localName: localName.isNotEmpty ? localName : null,
+        );
+      }
+      return native.BlePrinterTransport(device: bleDelegate, mtuChunkSize: 500);
     } else if (UniversalPlatform.isMacOS) {
       native.DiscoveredPrinter? matched = _lookupCachedBlePrinter(
         localName: localName,
@@ -6467,8 +6505,27 @@ Future<native.PrinterTransport?> _createNativeTransport(
         device: IosUsbDeviceDelegate.fromDiscovered(selected),
       );
     } else if (UniversalPlatform.isWindows) {
-      // TODO(platform-windows): Add Windows WinUSB / printer spooler UsbBulkDeviceDelegate.
-      return null;
+      final discovered = await WindowsUsbDiscoveryService()
+          .discover(timeout: connectTimeout)
+          .toList();
+      if (discovered.isEmpty) return null;
+
+      final targetName = info.printerModel.getName().toUpperCase();
+      final selected = discovered.firstWhere(
+        (d) => d.modelName.toUpperCase().contains(targetName),
+        orElse: () => discovered.first,
+      );
+      final paper = _resolveEffectivePaperProfile(settings);
+      return native.UsbPrinterTransport(
+        device: WindowsUsbDeviceDelegate.fromDiscovered(
+          selected,
+          fallbackReadyStatus: _buildFallbackReadyStatusPacket(
+            modelId: modelId,
+            paper: paper,
+            twoColorRedBlack: settings.twoColorRedBlack,
+          ),
+        ),
+      );
     } else if (UniversalPlatform.isMacOS) {
       final discovered = await MacosUsbDiscoveryService()
           .discover(timeout: connectTimeout)
