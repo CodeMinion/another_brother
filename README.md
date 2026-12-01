@@ -14,6 +14,121 @@ Another Bother SDK library for Flutter. For full demo app see Another-Brother-De
 ## Android Min SDK
 - Requires minSdkVersion 19
 
+```build.gradle.kts
+subprojects {
+    afterEvaluate {
+        extensions.findByType<com.android.build.gradle.LibraryExtension>()?.apply {
+            if ((compileSdk ?: 0) < 34) {
+                compileSdk = 34
+            }
+        }
+    }
+    project.evaluationDependsOn(":app")
+}
+```
+
+Update AndroidManifest with the following permission:
+```
+<!-- Network / Wi-Fi TCP 9100 & SNMPv1 UDP 161 / mDNS permissions -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <!-- Legacy Bluetooth permissions for Android 11 (API 30) and lower -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+
+    <!-- Android 12+ (API 31+) Bluetooth Scan & Connect permissions -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- Optional hardware features so the app runs on tablets, phones, and emulators -->
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+```
+
+## MacOs Setup
+
+### DebugProfile.entitlements
+```
+<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.device.bluetooth</key>
+	<true/>
+	<key>com.apple.security.device.usb</key>
+	<true/>
+	<key>com.apple.security.device.serial</key>
+	<true/>
+```
+
+
+### ReleaseProfile.entitlements
+```
+<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.device.bluetooth</key>
+	<true/>
+	<key>com.apple.security.device.usb</key>
+	<true/>
+	<key>com.apple.security.device.serial</key>
+	<true/>
+```
+
+
+### Info.plist
+```
+<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>This app uses Bluetooth to discover and print labels on Brother Bluetooth Classic and BLE printers.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>This app uses the local network to discover and print to Brother Wi-Fi printers over SNMP and TCP port 9100.</string>
+```
+
+## iOS Setup
+
+### Info.plist
+```
+<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>This app uses Bluetooth to discover and print to Brother label and mobile printers.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>This app uses Bluetooth to communicate with Brother label and mobile printers.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>This app uses the local network to discover and print to Brother Wi-Fi and LAN printers.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_pdl-datastream._tcp</string>
+		<string>_printer._tcp</string>
+		<string>_ipp._tcp</string>
+	</array>
+	<key>UISupportedExternalAccessoryProtocols</key>
+	<array>
+		<string>com.brother.ptcbp</string>
+		<string>com.brother.ptouch.escp</string>
+		<string>com.brother.ptouch.ptcbp</string>
+	</array>
+```
+
+# Pre 3.0.0 Configuration iOS
+
 ## iOS Info.plist
 
 Add the following to your Info.plist

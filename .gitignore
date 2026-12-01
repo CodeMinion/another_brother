@@ -6,3 +6,6 @@
 
 build/
 .idea/
+
+# Don't commit the example app.
+#example/
