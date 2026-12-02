@@ -22,12 +22,7 @@ dependencies:
   universal_io: ^2.3.1
   universal_platform: ^1.0.0+1
 
-  # 0.0.3: Wi‑Fi SNMP discovery hardening (WifiDiscoveryHints, LAN-only /24).
-  # Pin git until published on pub.dev.
-  another_brother_native:
-    git:
-      url: https://github.com/HemangSidapara/another_brother_native.git
-      ref: improve-wifi-discovery
+  another_brother_native: ^0.0.3
 
 
 dev_dependencies:
