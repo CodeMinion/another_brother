@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:typed_data';
 
+import 'package:another_brother/platform/shared/brother_wifi_discovery_hints.dart';
 import 'package:another_brother_native/brother_printer.dart';
 import 'package:universal_io/io.dart';
 
@@ -35,7 +36,6 @@ Stream<DiscoveredPrinter> discoverBrotherWifiPrinters({
     );
 
     final fieldsByIp = <String, Map<String, String>>{};
-    // ICMP / no-route after UDP send arrives async on this stream on iOS.
     socket.listen(
       (RawSocketEvent event) {
         if (event != RawSocketEvent.read) return;
@@ -130,45 +130,76 @@ Stream<DiscoveredPrinter> discoverBrotherWifiPrinters({
       macPkt,
     ];
 
-    final targets = await collectTargets();
+    final collected = await collectTargets();
+    final primary = <String, InternetAddress>{
+      for (final addr in collected.primaryTargets) addr.address: addr,
+    };
+    final sweep = <String, InternetAddress>{
+      for (final addr in collected.subnetSweepTargets) addr.address: addr,
+    };
+    for (final hint in BrotherWifiDiscoveryHints.asAddresses()) {
+      primary[hint.address] = hint;
+      sweep.remove(hint.address);
+    }
+    final primaryTargets = primary.values.toList();
+    final subnetSweepTargets = sweep.values.toList();
+    // ignore: avoid_print
+    print(
+      '[BrotherNet] SNMP targets primary=${primaryTargets.length} '
+      'sweep=${subnetSweepTargets.length} '
+      'hints=${BrotherWifiDiscoveryHints.ips}',
+    );
     developer.log(
-      'SNMP targets primary=${targets.primaryTargets.length} '
-      'sweep=${targets.subnetSweepTargets.length}',
+      'SNMP targets primary=${primaryTargets.length} '
+      'sweep=${subnetSweepTargets.length} '
+      'hints=${BrotherWifiDiscoveryHints.ips}',
       name: 'BrotherNet',
     );
 
     var routeFailures = 0;
-    const maxRouteFailuresBeforeAbort = 24;
+    var consecutiveRouteFailures = 0;
+    const maxConsecutiveRouteFailures = 32;
 
-    void sendAll(InternetAddress target) {
+    void sendAll(InternetAddress target, {required bool countTowardAbort}) {
       for (final pkt in allPkts) {
-        if (!_safeUdpSend(socket!, pkt, target)) {
+        if (_safeUdpSend(socket!, pkt, target)) {
+          if (countTowardAbort) consecutiveRouteFailures = 0;
+        } else {
           routeFailures++;
+          if (countTowardAbort) consecutiveRouteFailures++;
         }
       }
     }
 
-    for (final target in targets.primaryTargets) {
-      sendAll(target);
+    for (final target in primaryTargets) {
+      sendAll(target, countTowardAbort: false);
     }
 
-    // Unicast sweep also asks serial/node/mac — office APs often drop broadcast.
-    // Abort early when the phone has no LAN route (cellular / denied Local Network /
-    // Soft‑AP without a /24) so iOS does not spam errno=65 platform errors.
-    for (final target in targets.subnetSweepTargets) {
-      if (routeFailures >= maxRouteFailuresBeforeAbort) {
+    for (final target in subnetSweepTargets) {
+      if (consecutiveRouteFailures >= maxConsecutiveRouteFailures) {
+        // ignore: avoid_print
+        print(
+          '[BrotherNet] SNMP sweep aborted after $consecutiveRouteFailures '
+          'consecutive no-route (total routeFailures=$routeFailures)',
+        );
         developer.log(
-          'SNMP sweep aborted after $routeFailures no-route sends',
+          'SNMP sweep aborted after $consecutiveRouteFailures consecutive '
+          'no-route sends (total routeFailures=$routeFailures)',
           name: 'BrotherNet',
         );
         break;
       }
-      sendAll(target);
+      sendAll(target, countTowardAbort: true);
     }
 
     final waitMs = timeout.inMilliseconds.clamp(2000, 12000);
     await Future<void>.delayed(Duration(milliseconds: waitMs));
 
+    // ignore: avoid_print
+    print(
+      '[BrotherNet] SNMP replies from ${fieldsByIp.length} host(s) '
+      '(routeFailures=$routeFailures)',
+    );
     developer.log(
       'SNMP replies from ${fieldsByIp.length} host(s) '
       '(routeFailures=$routeFailures)',
@@ -257,7 +288,6 @@ bool _isUdpRouteNoise(Object error) {
       msg.contains('errno = 113');
 }
 
-/// Brother Wi‑Fi hostnames are often `BRW` + 12 hex digits (MAC without colons).
 String _macFromBrotherNodeName(String nodeName) {
   final upper = nodeName.trim().toUpperCase();
   final match = RegExp(r'BRW([0-9A-F]{12})').firstMatch(upper);

@@ -8,6 +8,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
+import '../../shared/brother_wifi_discovery_hints.dart';
 import '../../shared/enhanced_wifi_discovery.dart';
 
 /// Requests Android runtime Bluetooth and Location permissions via
@@ -44,11 +45,12 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
   static Stream<bt_classic.Device>? _sharedDiscoveryBroadcastStream;
 
   AndroidBluetoothDiscoveryService({BluetoothClassic? bluetoothClassic})
-      : _bluetoothClassic = bluetoothClassic ?? BluetoothClassic();
+    : _bluetoothClassic = bluetoothClassic ?? BluetoothClassic();
 
   Stream<bt_classic.Device> _getDiscoveryBroadcastStream() {
-    return _sharedDiscoveryBroadcastStream ??=
-        _bluetoothClassic.onDeviceDiscovered().asBroadcastStream();
+    return _sharedDiscoveryBroadcastStream ??= _bluetoothClassic
+        .onDeviceDiscovered()
+        .asBroadcastStream();
   }
 
   @override
@@ -92,8 +94,7 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
     StreamSubscription<bt_classic.Device>? sub;
     final discoveredQueue = <DiscoveredPrinter>[];
     try {
-      sub = _getDiscoveryBroadcastStream()
-          .listen((bt_classic.Device device) {
+      sub = _getDiscoveryBroadcastStream().listen((bt_classic.Device device) {
         final mac = device.address.trim().toUpperCase();
         if (mac.isEmpty || !seenMacs.add(mac)) return;
         final name = (device.name ?? '').trim();
@@ -171,8 +172,9 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 
       final id = cleanMac.isNotEmpty ? cleanMac : cleanName;
       final dedupKey = cleanName.isNotEmpty ? cleanName : id;
-      final displayName =
-          cleanName.isNotEmpty ? cleanName : 'Brother BLE Printer ($id)';
+      final displayName = cleanName.isNotEmpty
+          ? cleanName
+          : 'Brother BLE Printer ($id)';
 
       foundByKey[dedupKey] = DiscoveredPrinter(
         modelName: displayName,
@@ -189,8 +191,7 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 
     // 1. Check already-connected system BLE devices advertising Brother's service
     try {
-      final sysDevs =
-          await FlutterBluePlus.systemDevices(<Guid>[targetGuid]);
+      final sysDevs = await FlutterBluePlus.systemDevices(<Guid>[targetGuid]);
       for (final dev in sysDevs) {
         final name = dev.advName.isNotEmpty ? dev.advName : dev.platformName;
         if (_isBrotherBleName(name)) {
@@ -263,17 +264,45 @@ class AndroidWifiDiscoveryService extends WifiDiscoveryService {
 
   @override
   Future<
-      ({
-        List<InternetAddress> primaryTargets,
-        List<InternetAddress> subnetSweepTargets,
-      })> collectSnmpTargets() async {
+    ({
+      List<InternetAddress> primaryTargets,
+      List<InternetAddress> subnetSweepTargets,
+    })
+  >
+  collectSnmpTargets() async {
     final base = await super.collectSnmpTargets();
     final primary = <String, InternetAddress>{
       for (final addr in base.primaryTargets) addr.address: addr,
     };
-    final sweep = <String, InternetAddress>{
-      for (final addr in base.subnetSweepTargets) addr.address: addr,
-    };
+    final sweep = <String, InternetAddress>{};
+
+    // Rebuild /24 from LAN ifaces only (skip cellular / VPN).
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in interfaces) {
+        if (isNonLanSnmpInterface(iface.name)) continue;
+        for (final addr in iface.addresses) {
+          final octets = addr.address.split('.');
+          if (octets.length != 4) continue;
+          final prefix = '${octets[0]}.${octets[1]}.${octets[2]}';
+          for (var host = 1; host < 255; host++) {
+            final hostIp = '$prefix.$host';
+            if (hostIp == addr.address) continue;
+            final parsed = InternetAddress.tryParse(hostIp);
+            if (parsed != null) sweep[hostIp] = parsed;
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (sweep.isEmpty) {
+      for (final addr in base.subnetSweepTargets) {
+        sweep[addr.address] = addr;
+      }
+    }
 
     try {
       final arpFile = File('/proc/net/arp');
@@ -310,7 +339,7 @@ class AndroidUsbDiscoveryService implements PrinterDiscoveryService {
   final FlutterAndroidUsbBulkTransfer _usbBulk;
 
   AndroidUsbDiscoveryService({FlutterAndroidUsbBulkTransfer? usbBulk})
-      : _usbBulk = usbBulk ?? FlutterAndroidUsbBulkTransfer();
+    : _usbBulk = usbBulk ?? FlutterAndroidUsbBulkTransfer();
 
   @override
   Stream<DiscoveredPrinter> discover({
@@ -359,4 +388,3 @@ class AndroidUsbDiscoveryService implements PrinterDiscoveryService {
     }
   }
 }
-

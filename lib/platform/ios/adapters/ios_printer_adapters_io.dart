@@ -8,6 +8,7 @@ import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
+import '../../shared/brother_wifi_discovery_hints.dart';
 import '../../shared/enhanced_wifi_discovery.dart';
 
 typedef _ObjcGetClassC = ffi.Pointer<ffi.Void> Function(
@@ -85,16 +86,20 @@ Map<String, _IosEaAccessoryInfo> _queryIosConnectedEaAccessoriesFfi() {
     final proc = ffi.DynamicLibrary.process();
     final malloc = proc.lookupFunction<_MallocC, _MallocDart>('malloc');
     final free = proc.lookupFunction<_FreeC, _FreeDart>('free');
-    final objcGetClass =
-        proc.lookupFunction<_ObjcGetClassC, _ObjcGetClassDart>('objc_getClass');
-    final selRegisterName =
-        proc.lookupFunction<_SelRegisterNameC, _SelRegisterNameDart>(
-            'sel_registerName');
+    final objcGetClass = proc.lookupFunction<_ObjcGetClassC, _ObjcGetClassDart>(
+      'objc_getClass',
+    );
+    final selRegisterName = proc
+        .lookupFunction<_SelRegisterNameC, _SelRegisterNameDart>(
+          'sel_registerName',
+        );
     final msgSendPtr = proc.lookup<ffi.NativeType>('objc_msgSend');
-    final msgSendObj =
-        msgSendPtr.cast<ffi.NativeFunction<_MsgSendPtrC>>().asFunction<_MsgSendPtrDart>();
-    final msgSendUInt =
-        msgSendPtr.cast<ffi.NativeFunction<_MsgSendUIntC>>().asFunction<_MsgSendUIntDart>();
+    final msgSendObj = msgSendPtr
+        .cast<ffi.NativeFunction<_MsgSendPtrC>>()
+        .asFunction<_MsgSendPtrDart>();
+    final msgSendUInt = msgSendPtr
+        .cast<ffi.NativeFunction<_MsgSendUIntC>>()
+        .asFunction<_MsgSendUIntDart>();
     final msgSendObjAtIndex = msgSendPtr
         .cast<ffi.NativeFunction<_MsgSendPtrIndexC>>()
         .asFunction<_MsgSendPtrIndexDart>();
@@ -177,19 +182,19 @@ Map<String, _IosEaAccessoryInfo> _queryIosConnectedEaAccessoriesFfi() {
       final connId = msgSendUInt(acc, selConnectionId).toString();
       final name = readNsString(msgSendObj(acc, selName)).trim();
       final modelNumber = readNsString(msgSendObj(acc, selModelNumber)).trim();
-      final manufacturer =
-          readNsString(msgSendObj(acc, selManufacturer)).trim();
-      final serialNumber =
-          readNsString(msgSendObj(acc, selSerialNumber)).trim();
+      final manufacturer = readNsString(msgSendObj(acc, selManufacturer))
+          .trim();
+      final serialNumber = readNsString(msgSendObj(acc, selSerialNumber))
+          .trim();
 
       final protocolsArr = msgSendObj(acc, selProtocolStrings);
       final protocols = <String>[];
       if (protocolsArr != ffi.nullptr) {
         final pCount = msgSendUInt(protocolsArr, selCount);
         for (int j = 0; j < pCount; j++) {
-          final pStr =
-              readNsString(msgSendObjAtIndex(protocolsArr, selObjectAtIndex, j))
-                  .trim();
+          final pStr = readNsString(
+            msgSendObjAtIndex(protocolsArr, selObjectAtIndex, j),
+          ).trim();
           if (pStr.isNotEmpty) {
             protocols.add(pStr);
           }
@@ -218,9 +223,7 @@ Map<String, _IosEaAccessoryInfo> _queryIosConnectedEaAccessoriesFfi() {
 /// channel is not mocked.
 Future<void> requestIosBluetoothPermissions() async {
   try {
-    await <Permission>[
-      Permission.bluetooth,
-    ].request();
+    await <Permission>[Permission.bluetooth].request();
   } catch (_) {
     // Ignore if running in a unit test environment without permission_handler mock.
   }
@@ -247,7 +250,7 @@ class IosBluetoothDiscoveryService implements PrinterDiscoveryService {
   final FlutterClassicBluetooth _classicBluetooth;
 
   IosBluetoothDiscoveryService({FlutterClassicBluetooth? classicBluetooth})
-      : _classicBluetooth = classicBluetooth ?? FlutterClassicBluetooth();
+    : _classicBluetooth = classicBluetooth ?? FlutterClassicBluetooth();
 
   static String _selectPreferredMfiProtocol(List<String> protocols) {
     if (protocols.contains(brotherMfiPtcbpProtocol)) {
@@ -344,8 +347,9 @@ class IosBluetoothDiscoveryService implements PrinterDiscoveryService {
       } else {
         displayName = 'Brother MFi Printer ($addr)';
       }
-      final preferredProtocol =
-          _selectPreferredMfiProtocol(eaInfo.protocolStrings);
+      final preferredProtocol = _selectPreferredMfiProtocol(
+        eaInfo.protocolStrings,
+      );
 
       yield DiscoveredPrinter(
         modelName: displayName,
@@ -409,8 +413,9 @@ class IosBleDiscoveryService implements PrinterDiscoveryService {
 
       final id = cleanId.isNotEmpty ? cleanId : cleanName;
       final dedupKey = cleanName.isNotEmpty ? cleanName : id;
-      final displayName =
-          cleanName.isNotEmpty ? cleanName : 'Brother BLE Printer ($id)';
+      final displayName = cleanName.isNotEmpty
+          ? cleanName
+          : 'Brother BLE Printer ($id)';
 
       foundByKey[dedupKey] = DiscoveredPrinter(
         modelName: displayName,
@@ -494,6 +499,63 @@ class IosWifiDiscoveryService extends WifiDiscoveryService {
       timeout: timeout,
     );
   }
+
+  @override
+  Future<
+    ({
+      List<InternetAddress> primaryTargets,
+      List<InternetAddress> subnetSweepTargets,
+    })
+  >
+  collectSnmpTargets() async {
+    final base = await super.collectSnmpTargets();
+    final primary = <String, InternetAddress>{
+      for (final addr in base.primaryTargets) addr.address: addr,
+    };
+    final sweep = <String, InternetAddress>{};
+
+    final ifaceLines = <String>[];
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in interfaces) {
+        final addrs = iface.addresses.map((a) => a.address).join(',');
+        ifaceLines.add('${iface.name}[$addrs]');
+        if (isNonLanSnmpInterface(iface.name)) continue;
+        for (final addr in iface.addresses) {
+          final octets = addr.address.split('.');
+          if (octets.length != 4) continue;
+          final prefix = '${octets[0]}.${octets[1]}.${octets[2]}';
+          for (var host = 1; host < 255; host++) {
+            final hostIp = '$prefix.$host';
+            if (hostIp == addr.address) continue;
+            final parsed = InternetAddress.tryParse(hostIp);
+            if (parsed != null) sweep[hostIp] = parsed;
+          }
+        }
+      }
+    } catch (e) {
+      // ignore: avoid_print
+      print('[BrotherNet] iOS NetworkInterface.list failed: $e');
+    }
+
+    final sweepOut = sweep.isNotEmpty
+        ? sweep
+        : {for (final addr in base.subnetSweepTargets) addr.address: addr};
+
+    // ignore: avoid_print
+    print(
+      '[BrotherNet] iOS ifaces=${ifaceLines.isEmpty ? "(none)" : ifaceLines.join(" | ")} '
+      'sweep=${sweepOut.length}',
+    );
+
+    return (
+      primaryTargets: primary.values.toList(),
+      subnetSweepTargets: sweepOut.values.toList(),
+    );
+  }
 }
 
 /// Callback signature for overriding iOS USB/ExternalAccessory device discovery in unit tests.
@@ -512,8 +574,8 @@ class IosUsbDiscoveryService implements PrinterDiscoveryService {
   IosUsbDiscoveryService({
     IosUsbDeviceLister? deviceLister,
     FlutterClassicBluetooth? classicBluetooth,
-  })  : _deviceLister = deviceLister,
-        _classicBluetooth = classicBluetooth ?? FlutterClassicBluetooth();
+  }) : _deviceLister = deviceLister,
+       _classicBluetooth = classicBluetooth ?? FlutterClassicBluetooth();
 
   @override
   Stream<DiscoveredPrinter> discover({
@@ -524,7 +586,8 @@ class IosUsbDiscoveryService implements PrinterDiscoveryService {
     if (_deviceLister != null) {
       final devices = await _deviceLister();
       for (final device in devices) {
-        final vid = (device['vendorId'] as num?)?.toInt() ??
+        final vid =
+            (device['vendorId'] as num?)?.toInt() ??
             UsbBulkDeviceDelegate.brotherVendorId;
         if (vid != UsbBulkDeviceDelegate.brotherVendorId) continue;
 
@@ -564,15 +627,19 @@ class IosUsbDiscoveryService implements PrinterDiscoveryService {
         if (addr.isEmpty || !seenPaths.add(addr)) continue;
         final name = (acc.name ?? acc.alias ?? '').trim();
         final protocols = acc.uuids;
-        final preferredProtocol = protocols
-                .contains(IosBluetoothDiscoveryService.brotherMfiPtcbpProtocol)
+        final preferredProtocol =
+            protocols.contains(
+              IosBluetoothDiscoveryService.brotherMfiPtcbpProtocol,
+            )
             ? IosBluetoothDiscoveryService.brotherMfiPtcbpProtocol
             : (protocols.contains(
-                    IosBluetoothDiscoveryService.brotherMfiEscpProtocol)
-                ? IosBluetoothDiscoveryService.brotherMfiEscpProtocol
-                : (protocols.isNotEmpty
-                    ? protocols.first
-                    : IosBluetoothDiscoveryService.brotherMfiPtcbpProtocol));
+                    IosBluetoothDiscoveryService.brotherMfiEscpProtocol,
+                  )
+                  ? IosBluetoothDiscoveryService.brotherMfiEscpProtocol
+                  : (protocols.isNotEmpty
+                        ? protocols.first
+                        : IosBluetoothDiscoveryService
+                              .brotherMfiPtcbpProtocol));
 
         yield DiscoveredPrinter(
           modelName: name.isNotEmpty ? name : 'Brother MFi USB Printer ($addr)',
