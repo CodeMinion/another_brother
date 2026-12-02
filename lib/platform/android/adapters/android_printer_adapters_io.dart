@@ -8,6 +8,8 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
+import '../../shared/enhanced_wifi_discovery.dart';
+
 /// Requests Android runtime Bluetooth and Location permissions via
 /// `package:permission_handler`.
 ///
@@ -249,6 +251,16 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 /// [WifiDiscoveryService] (pure-Dart SNMPv1 UDP port 161 broadcast & `/24` LAN
 /// unicast sweep) with `/proc/net/arp` neighbor harvesting.
 class AndroidWifiDiscoveryService extends WifiDiscoveryService {
+  @override
+  Stream<DiscoveredPrinter> discover({
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    return discoverBrotherWifiPrinters(
+      collectTargets: collectSnmpTargets,
+      timeout: timeout,
+    );
+  }
+
   @override
   Future<
       ({

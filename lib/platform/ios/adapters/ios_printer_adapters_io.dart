@@ -8,6 +8,8 @@ import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
+import '../../shared/enhanced_wifi_discovery.dart';
+
 typedef _ObjcGetClassC = ffi.Pointer<ffi.Void> Function(
   ffi.Pointer<ffi.Char> name,
 );
@@ -482,7 +484,17 @@ class IosBleDiscoveryService implements PrinterDiscoveryService {
 /// iOS Wi-Fi / Network Printer Discovery Service extending cross-platform
 /// [WifiDiscoveryService] (pure-Dart SNMPv1 UDP port 161 broadcast & `/24` LAN
 /// unicast sweep across active `en0` Wi-Fi interfaces).
-class IosWifiDiscoveryService extends WifiDiscoveryService {}
+class IosWifiDiscoveryService extends WifiDiscoveryService {
+  @override
+  Stream<DiscoveredPrinter> discover({
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    return discoverBrotherWifiPrinters(
+      collectTargets: collectSnmpTargets,
+      timeout: timeout,
+    );
+  }
+}
 
 /// Callback signature for overriding iOS USB/ExternalAccessory device discovery in unit tests.
 typedef IosUsbDeviceLister = Future<List<Map<String, dynamic>>> Function();
