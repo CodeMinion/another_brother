@@ -163,5 +163,5 @@
 ## 3.0.3
 - Depends on `another_brother_native` ^0.0.3 for Wi‑Fi SNMP discovery (hints, LAN-only `/24`, no-route handling, Soft‑AP gateway only on Soft‑AP subnet). Publish native 0.0.3 on pub.dev first.
 - Keeps `BRW…` / serial Brother LAN hits in `getNetPrinters` model filtering.
-- `BrotherWifiDiscoveryHints` is a type alias for native `WifiDiscoveryHints`.
+- Apps use native `WifiDiscoveryHints` directly (no plugin alias).
 - Android still merges `/proc/net/arp` neighbors into SNMP targets.
