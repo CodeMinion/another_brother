@@ -8,9 +8,6 @@ import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
-import '../../shared/brother_wifi_discovery_hints.dart';
-import '../../shared/enhanced_wifi_discovery.dart';
-
 typedef _ObjcGetClassC = ffi.Pointer<ffi.Void> Function(
   ffi.Pointer<ffi.Char> name,
 );
@@ -486,77 +483,11 @@ class IosBleDiscoveryService implements PrinterDiscoveryService {
   }
 }
 
-/// iOS Wi-Fi / Network Printer Discovery Service extending cross-platform
-/// [WifiDiscoveryService] (pure-Dart SNMPv1 UDP port 161 broadcast & `/24` LAN
-/// unicast sweep across active `en0` Wi-Fi interfaces).
-class IosWifiDiscoveryService extends WifiDiscoveryService {
-  @override
-  Stream<DiscoveredPrinter> discover({
-    Duration timeout = const Duration(seconds: 8),
-  }) {
-    return discoverBrotherWifiPrinters(
-      collectTargets: collectSnmpTargets,
-      timeout: timeout,
-    );
-  }
-
-  @override
-  Future<
-    ({
-      List<InternetAddress> primaryTargets,
-      List<InternetAddress> subnetSweepTargets,
-    })
-  >
-  collectSnmpTargets() async {
-    final base = await super.collectSnmpTargets();
-    final primary = <String, InternetAddress>{
-      for (final addr in base.primaryTargets) addr.address: addr,
-    };
-    final sweep = <String, InternetAddress>{};
-
-    final ifaceLines = <String>[];
-    try {
-      final interfaces = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-      );
-      for (final iface in interfaces) {
-        final addrs = iface.addresses.map((a) => a.address).join(',');
-        ifaceLines.add('${iface.name}[$addrs]');
-        if (isNonLanSnmpInterface(iface.name)) continue;
-        for (final addr in iface.addresses) {
-          final octets = addr.address.split('.');
-          if (octets.length != 4) continue;
-          final prefix = '${octets[0]}.${octets[1]}.${octets[2]}';
-          for (var host = 1; host < 255; host++) {
-            final hostIp = '$prefix.$host';
-            if (hostIp == addr.address) continue;
-            final parsed = InternetAddress.tryParse(hostIp);
-            if (parsed != null) sweep[hostIp] = parsed;
-          }
-        }
-      }
-    } catch (e) {
-      // ignore: avoid_print
-      print('[BrotherNet] iOS NetworkInterface.list failed: $e');
-    }
-
-    final sweepOut = sweep.isNotEmpty
-        ? sweep
-        : {for (final addr in base.subnetSweepTargets) addr.address: addr};
-
-    // ignore: avoid_print
-    print(
-      '[BrotherNet] iOS ifaces=${ifaceLines.isEmpty ? "(none)" : ifaceLines.join(" | ")} '
-      'sweep=${sweepOut.length}',
-    );
-
-    return (
-      primaryTargets: primary.values.toList(),
-      subnetSweepTargets: sweepOut.values.toList(),
-    );
-  }
-}
+/// iOS Wi-Fi / Network Printer Discovery Service.
+///
+/// SNMP sweep / hints / no-route handling live in `another_brother_native`
+/// `WifiDiscoveryService` (0.0.3+).
+class IosWifiDiscoveryService extends WifiDiscoveryService {}
 
 /// Callback signature for overriding iOS USB/ExternalAccessory device discovery in unit tests.
 typedef IosUsbDeviceLister = Future<List<Map<String, dynamic>>> Function();

@@ -161,6 +161,7 @@
 - Adds printMultiImage to print multiple images in a row without needing the original workaround.
 
 ## 3.0.3
-- Improves Wi‑Fi SNMP discovery: longer scan window, keep `BRW…` / serial Brother LAN hits, MAC from node name, Android/iOS `/24` unicast OID sweep with no-route handling.
-- Adds optional `BrotherWifiDiscoveryHints` so apps can inject known printer IPs into SNMP primary targets.
-- Android/iOS: rebuild SNMP `/24` from LAN interfaces only (skip cellular / VPN).
+- Depends on `another_brother_native` 0.0.3 for Wi‑Fi SNMP discovery (hints, LAN-only `/24`, no-route handling, Soft‑AP gateway only on Soft‑AP subnet).
+- Keeps `BRW…` / serial Brother LAN hits in `getNetPrinters` model filtering.
+- `BrotherWifiDiscoveryHints` is a type alias for native `WifiDiscoveryHints`.
+- Android still merges `/proc/net/arp` neighbors into SNMP targets.

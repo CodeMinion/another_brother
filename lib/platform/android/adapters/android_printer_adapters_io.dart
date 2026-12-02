@@ -8,9 +8,6 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
-import '../../shared/brother_wifi_discovery_hints.dart';
-import '../../shared/enhanced_wifi_discovery.dart';
-
 /// Requests Android runtime Bluetooth and Location permissions via
 /// `package:permission_handler`.
 ///
@@ -249,19 +246,11 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 }
 
 /// Android Wi-Fi / Network Printer Discovery Service extending cross-platform
-/// [WifiDiscoveryService] (pure-Dart SNMPv1 UDP port 161 broadcast & `/24` LAN
-/// unicast sweep) with `/proc/net/arp` neighbor harvesting.
+/// [WifiDiscoveryService] with `/proc/net/arp` neighbor harvesting.
+///
+/// SNMP sweep / hints / no-route handling live in `another_brother_native`
+/// `WifiDiscoveryService` (0.0.3+).
 class AndroidWifiDiscoveryService extends WifiDiscoveryService {
-  @override
-  Stream<DiscoveredPrinter> discover({
-    Duration timeout = const Duration(seconds: 8),
-  }) {
-    return discoverBrotherWifiPrinters(
-      collectTargets: collectSnmpTargets,
-      timeout: timeout,
-    );
-  }
-
   @override
   Future<
     ({
@@ -274,35 +263,9 @@ class AndroidWifiDiscoveryService extends WifiDiscoveryService {
     final primary = <String, InternetAddress>{
       for (final addr in base.primaryTargets) addr.address: addr,
     };
-    final sweep = <String, InternetAddress>{};
-
-    // Rebuild /24 from LAN ifaces only (skip cellular / VPN).
-    try {
-      final interfaces = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-      );
-      for (final iface in interfaces) {
-        if (isNonLanSnmpInterface(iface.name)) continue;
-        for (final addr in iface.addresses) {
-          final octets = addr.address.split('.');
-          if (octets.length != 4) continue;
-          final prefix = '${octets[0]}.${octets[1]}.${octets[2]}';
-          for (var host = 1; host < 255; host++) {
-            final hostIp = '$prefix.$host';
-            if (hostIp == addr.address) continue;
-            final parsed = InternetAddress.tryParse(hostIp);
-            if (parsed != null) sweep[hostIp] = parsed;
-          }
-        }
-      }
-    } catch (_) {}
-
-    if (sweep.isEmpty) {
-      for (final addr in base.subnetSweepTargets) {
-        sweep[addr.address] = addr;
-      }
-    }
+    final sweep = <String, InternetAddress>{
+      for (final addr in base.subnetSweepTargets) addr.address: addr,
+    };
 
     try {
       final arpFile = File('/proc/net/arp');
