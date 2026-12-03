@@ -9,3 +9,4 @@ build/
 
 # Don't commit the example app.
 #example/
+pubspec.lock
