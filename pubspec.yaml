@@ -1,6 +1,6 @@
 name: another_brother
 description: A flutter plugin for printing with the Brother label and TypeB printers.
-version: 3.0.2
+version: 3.0.3
 repository: https://github.com/CodeMinion/another_brother
 
 environment:
@@ -22,7 +22,7 @@ dependencies:
   universal_io: ^2.3.1
   universal_platform: ^1.0.0+1
 
-  another_brother_native: ^0.0.1
+  another_brother_native: ^0.0.3
 
 
 dev_dependencies:

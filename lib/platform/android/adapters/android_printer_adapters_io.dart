@@ -42,11 +42,12 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
   static Stream<bt_classic.Device>? _sharedDiscoveryBroadcastStream;
 
   AndroidBluetoothDiscoveryService({BluetoothClassic? bluetoothClassic})
-      : _bluetoothClassic = bluetoothClassic ?? BluetoothClassic();
+    : _bluetoothClassic = bluetoothClassic ?? BluetoothClassic();
 
   Stream<bt_classic.Device> _getDiscoveryBroadcastStream() {
-    return _sharedDiscoveryBroadcastStream ??=
-        _bluetoothClassic.onDeviceDiscovered().asBroadcastStream();
+    return _sharedDiscoveryBroadcastStream ??= _bluetoothClassic
+        .onDeviceDiscovered()
+        .asBroadcastStream();
   }
 
   @override
@@ -90,8 +91,7 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
     StreamSubscription<bt_classic.Device>? sub;
     final discoveredQueue = <DiscoveredPrinter>[];
     try {
-      sub = _getDiscoveryBroadcastStream()
-          .listen((bt_classic.Device device) {
+      sub = _getDiscoveryBroadcastStream().listen((bt_classic.Device device) {
         final mac = device.address.trim().toUpperCase();
         if (mac.isEmpty || !seenMacs.add(mac)) return;
         final name = (device.name ?? '').trim();
@@ -169,8 +169,9 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 
       final id = cleanMac.isNotEmpty ? cleanMac : cleanName;
       final dedupKey = cleanName.isNotEmpty ? cleanName : id;
-      final displayName =
-          cleanName.isNotEmpty ? cleanName : 'Brother BLE Printer ($id)';
+      final displayName = cleanName.isNotEmpty
+          ? cleanName
+          : 'Brother BLE Printer ($id)';
 
       foundByKey[dedupKey] = DiscoveredPrinter(
         modelName: displayName,
@@ -187,8 +188,7 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 
     // 1. Check already-connected system BLE devices advertising Brother's service
     try {
-      final sysDevs =
-          await FlutterBluePlus.systemDevices(<Guid>[targetGuid]);
+      final sysDevs = await FlutterBluePlus.systemDevices(<Guid>[targetGuid]);
       for (final dev in sysDevs) {
         final name = dev.advName.isNotEmpty ? dev.advName : dev.platformName;
         if (_isBrotherBleName(name)) {
@@ -246,15 +246,19 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 }
 
 /// Android Wi-Fi / Network Printer Discovery Service extending cross-platform
-/// [WifiDiscoveryService] (pure-Dart SNMPv1 UDP port 161 broadcast & `/24` LAN
-/// unicast sweep) with `/proc/net/arp` neighbor harvesting.
+/// [WifiDiscoveryService] with `/proc/net/arp` neighbor harvesting.
+///
+/// SNMP sweep / hints / no-route handling live in `another_brother_native`
+/// `WifiDiscoveryService` (0.0.3+).
 class AndroidWifiDiscoveryService extends WifiDiscoveryService {
   @override
   Future<
-      ({
-        List<InternetAddress> primaryTargets,
-        List<InternetAddress> subnetSweepTargets,
-      })> collectSnmpTargets() async {
+    ({
+      List<InternetAddress> primaryTargets,
+      List<InternetAddress> subnetSweepTargets,
+    })
+  >
+  collectSnmpTargets() async {
     final base = await super.collectSnmpTargets();
     final primary = <String, InternetAddress>{
       for (final addr in base.primaryTargets) addr.address: addr,
@@ -298,7 +302,7 @@ class AndroidUsbDiscoveryService implements PrinterDiscoveryService {
   final FlutterAndroidUsbBulkTransfer _usbBulk;
 
   AndroidUsbDiscoveryService({FlutterAndroidUsbBulkTransfer? usbBulk})
-      : _usbBulk = usbBulk ?? FlutterAndroidUsbBulkTransfer();
+    : _usbBulk = usbBulk ?? FlutterAndroidUsbBulkTransfer();
 
   @override
   Stream<DiscoveredPrinter> discover({
@@ -347,4 +351,3 @@ class AndroidUsbDiscoveryService implements PrinterDiscoveryService {
     }
   }
 }
-

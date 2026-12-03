@@ -7,15 +7,16 @@ packages:
       path: ".."
       relative: true
     source: path
-    version: "3.0.1"
+    version: "3.0.3"
   another_brother_native:
     dependency: transitive
     description:
-      name: another_brother_native
-      sha256: "5877ed0c16c4547a6a410e281a5a7248434652f5ec2c6b8710ea5e5ea2276604"
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.0.1"
+      path: "."
+      ref: improve-wifi-discovery
+      resolved-ref: c99dd4f78916487f69b31577c8c9a547cb0df130
+      url: "https://github.com/HemangSidapara/another_brother_native.git"
+    source: git
+    version: "0.0.3"
   args:
     dependency: transitive
     description:

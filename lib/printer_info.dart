@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui';
@@ -3258,9 +3259,11 @@ class Printer {
     List<String> modelNames,
     PrinterInfo info,
   ) async {
-    final scanTimeoutSec = info.timeout.connectionWaitMSec > 0
-        ? ((info.timeout.connectionWaitMSec / 1000).ceil().clamp(2, 10))
-        : 2;
+    // Wi‑Fi SNMP needs several seconds; floor 4s / cap 12s for LAN discovery.
+    final waitMsec = info.timeout.connectionWaitMSec > 0
+        ? info.timeout.connectionWaitMSec
+        : 8000;
+    final scanTimeoutSec = (waitMsec / 1000).ceil().clamp(4, 12);
     final scanTimeout = Duration(seconds: scanTimeoutSec);
 
     native.PrinterDiscoveryService? discoveryService;
@@ -3281,23 +3284,49 @@ class Printer {
     }
 
     if (discoveryService == null) {
+      developer.log(
+        'getNetPrinters: no discovery service for this platform',
+        name: 'BrotherNet',
+      );
       return <NetPrinter>[];
     }
 
     try {
+      developer.log(
+        'getNetPrinters: scan=${scanTimeout.inSeconds}s '
+        'filters=$modelNames service=${discoveryService.runtimeType}',
+        name: 'BrotherNet',
+      );
       final discovered = await discoveryService
           .discover(timeout: scanTimeout)
           .toList();
+      developer.log(
+        'getNetPrinters: raw discovered=${discovered.length}',
+        name: 'BrotherNet',
+      );
       final matched = <NetPrinter>[];
       final seenIps = <String>{};
 
       for (final device in discovered) {
         final nodeName = (device.metadata['nodeName'] as String?) ?? '';
+        final serial = (device.metadata['serialNumber'] as String?) ?? '';
         final modelMatches =
             _matchesBluetoothModelFilter(device.modelName, modelNames) ||
             (nodeName.isNotEmpty &&
                 _matchesBluetoothModelFilter(nodeName, modelNames));
-        if (!modelMatches) {
+        // SNMP often returns BRW… hostnames without QL_/RJ_ tokens; still keep
+        // obvious Brother LAN hits so the picker is not empty.
+        final brotherNetHit = _looksLikeBrotherNetDiscovery(
+          modelName: device.modelName,
+          nodeName: nodeName,
+          serialNumber: serial,
+        );
+        if (!modelMatches && !brotherNetHit) {
+          developer.log(
+            'getNetPrinters: drop ${device.modelName} node=$nodeName '
+            '(filter miss)',
+            name: 'BrotherNet',
+          );
           continue;
         }
         final netPrinter = _toAnotherBrotherNetPrinter(device);
@@ -3305,10 +3334,21 @@ class Printer {
         if (ipKey.isEmpty || !seenIps.add(ipKey)) {
           continue;
         }
+        developer.log('getNetPrinters: keep $netPrinter', name: 'BrotherNet');
         matched.add(netPrinter);
       }
+      developer.log(
+        'getNetPrinters: matched=${matched.length}',
+        name: 'BrotherNet',
+      );
       return matched;
-    } catch (_) {
+    } catch (e, st) {
+      developer.log(
+        'getNetPrinters failed: $e',
+        name: 'BrotherNet',
+        error: e,
+        stackTrace: st,
+      );
       return <NetPrinter>[];
     }
   }
@@ -4616,7 +4656,14 @@ class Printer {
       final status = _toAnotherBrotherPrinterStatus(result, info);
       mResult = status;
       return status;
-    } catch (_) {
+    } catch (e, st) {
+      developer.log(
+        'native session failed port=${info.port.getName()} '
+        'ip=${info.ipAddress} mac=${info.macAddress}: $e',
+        name: 'BrotherNet',
+        error: e,
+        stackTrace: st,
+      );
       final status = PrinterStatus(
         errorCode: ErrorCode.ERROR_COMMUNICATION_ERROR,
       );
@@ -4678,9 +4725,17 @@ NetPrinter _toAnotherBrotherNetPrinter(native.DiscoveredPrinter discovered) {
   final ip =
       (discovered.metadata['ipAddress'] as String?) ?? discovered.identifier;
   final serNo = (discovered.metadata['serialNumber'] as String?) ?? '';
-  final mac = (discovered.metadata['macAddress'] as String?) ?? '';
+  var mac = (discovered.metadata['macAddress'] as String?) ?? '';
   final nodeName = (discovered.metadata['nodeName'] as String?) ?? '';
   final location = (discovered.metadata['location'] as String?) ?? '';
+  if (mac.trim().isEmpty) {
+    mac = _macFromBrotherNodeName(nodeName);
+  }
+  // App UIs often key Wi‑Fi rows by macAddress; fall back to IP so SNMP-only
+  // hits are not filtered out as empty.
+  if (mac.trim().isEmpty && ip.trim().isNotEmpty) {
+    mac = ip.trim();
+  }
   return NetPrinter(
     modelName: discovered.modelName,
     serNo: serNo,
@@ -4689,6 +4744,14 @@ NetPrinter _toAnotherBrotherNetPrinter(native.DiscoveredPrinter discovered) {
     nodeName: nodeName,
     location: location,
   );
+}
+
+String _macFromBrotherNodeName(String nodeName) {
+  final upper = nodeName.trim().toUpperCase();
+  final match = RegExp(r'BRW([0-9A-F]{12})').firstMatch(upper);
+  if (match == null) return '';
+  final hex = match.group(1)!;
+  return List.generate(6, (i) => hex.substring(i * 2, i * 2 + 2)).join(':');
 }
 
 NetPrinter _toAnotherBrotherNetPrinterFromInfo(
@@ -5240,6 +5303,30 @@ bool _matchesBluetoothModelFilter(
   }
 
   return false;
+}
+
+/// True when SNMP/mDNS discovery already identified a Brother LAN printer even
+/// if the advertised name is a `BRW…` hostname rather than `QL_810W`.
+bool _looksLikeBrotherNetDiscovery({
+  required String modelName,
+  required String nodeName,
+  required String serialNumber,
+}) {
+  final blob = '$modelName $nodeName'.toUpperCase();
+  if (blob.contains('BROTHER') ||
+      blob.contains('QL-') ||
+      blob.contains('QL_') ||
+      blob.contains('RJ-') ||
+      blob.contains('RJ_') ||
+      blob.contains('PT-') ||
+      blob.contains('PT_') ||
+      blob.contains('TD-') ||
+      blob.contains('PJ-') ||
+      blob.contains('BRW')) {
+    return true;
+  }
+  // Brother private SNMP serial OID responses have no model string sometimes.
+  return serialNumber.trim().isNotEmpty;
 }
 
 bool _matchesDifferentBrotherModel(
@@ -6238,7 +6325,7 @@ Future<native.PrinterTransport?> _createNativeTransport(
   final connectTimeout = Duration(seconds: connectTimeoutSec);
 
   if (info.port == Port.NET) {
-    final host = info.ipAddress.trim();
+    final host = info.ipAddress.trim().split(':').first;
     if (host.isEmpty) return null;
     final paper = _resolveEffectivePaperProfile(settings);
     // Uses another_brother_native's cross-platform WifiPrinterTransport
@@ -6248,6 +6335,10 @@ Future<native.PrinterTransport?> _createNativeTransport(
       // TODO(platform-web): Web does not support raw TCP port 9100 or UDP port 161 sockets.
       return null;
     }
+    developer.log(
+      'WifiPrinterTransport host=$host:9100 timeout=${connectTimeout.inSeconds}s',
+      name: 'BrotherNet',
+    );
     return native.WifiPrinterTransport(
       host: host,
       port: 9100,
