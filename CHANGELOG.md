@@ -162,3 +162,6 @@
 
 ## 3.0.3
 - Improves net printer discovery.
+
+## 3.0.4
+- Adds back printPdfFile support.
