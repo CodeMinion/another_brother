@@ -6,6 +6,7 @@ import 'dart:ui';
 
 import 'package:another_brother_native/brother_printer.dart' as native;
 import 'package:flutter/services.dart';
+import 'package:pdfrx/pdfrx.dart' as pdfrx;
 import 'package:universal_io/io.dart';
 import 'package:universal_platform/universal_platform.dart';
 
@@ -3001,23 +3002,12 @@ class Printer {
     return _printFileListNative(fileList, mPrinterInfo);
   }
 
-  // TODO LATER - Done on the Android side in the original plugin.
-  /// Print the pdf file using print settings set by setPrinterInfo. Available on Android 5.0 or later.
+  /// Print the specified page of a PDF file using print settings set by setPrinterInfo.
+  ///
+  /// [filepath] Path to the PDF file to be printed.
+  /// [pagenum] 1-based page number to print.
   Future<PrinterStatus> printPdfFile(String filepath, int pagenum) async {
-    throw UnimplementedError("Not yet supported.");
-    /*
-    var params = {
-      "printerId": mPrinterId,
-      "printInfo": mPrinterInfo.toMap(),
-      "filePath": filepath,
-      "pagenum": pagenum,
-    };
-
-    final Map resultMap = await _channel.invokeMethod("printPdfFile", params);
-    PrinterStatus status = PrinterStatus.fromMap(resultMap);
-
-    return status;
-    */
+    return _printPdfFileNative(filepath, pagenum, mPrinterInfo);
   }
 
   /// Get the page count of the specified pdf file. Available on Android 5.0 or later.
@@ -3625,6 +3615,88 @@ class Printer {
               info,
               settings: config.settings,
             ),
+      ),
+    );
+  }
+
+  Future<PrinterStatus> _printPdfFileNative(
+    String filepath,
+    int pagenum,
+    PrinterInfo info,
+  ) async {
+    final trimmedPath = filepath.trim();
+    if (trimmedPath.isEmpty) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_FOUND);
+    }
+    if (!UniversalPlatform.isWeb && !await File(trimmedPath).exists()) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_FOUND);
+    }
+    if (pagenum < 1) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED);
+    }
+
+    final config = await _createNativePrintConfig(info);
+    if (config == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_NOT_SAME_MODEL);
+    }
+
+    final paper = _resolveEffectivePaperProfile(config.settings);
+    final dpiX = paper.resolutionX > 0 ? paper.resolutionX.toDouble() : 300.0;
+    final dpiY = paper.resolutionY > 0 ? paper.resolutionY.toDouble() : dpiX;
+    final scaleX = dpiX / 72.0;
+    final scaleY = dpiY / 72.0;
+
+    native.DecodedRgbaImage? prepared;
+    pdfrx.PdfDocument? doc;
+    pdfrx.PdfImage? pdfImage;
+    Image? uiImage;
+    try {
+      await pdfrx.pdfrxFlutterInitialize();
+      doc = await pdfrx.PdfDocument.openFile(trimmedPath);
+      if (pagenum > doc.pages.length) {
+        return PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED);
+      }
+
+      final page = doc.pages[pagenum - 1];
+      final renderWidth = (page.width * scaleX).round().clamp(1, 0x7FFF);
+      final renderHeight = (page.height * scaleY).round().clamp(1, 0x7FFF);
+
+      pdfImage = await page.render(
+        fullWidth: renderWidth.toDouble(),
+        fullHeight: renderHeight.toDouble(),
+        backgroundColor: 0xFFFFFFFF,
+      );
+      if (pdfImage == null) {
+        return PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED);
+      }
+
+      uiImage = await pdfrx.PdfImageExt(pdfImage).createImage();
+      prepared = await _prepareImageForNativePrint(
+        uiImage,
+        info,
+        settings: config.settings,
+      );
+    } catch (_) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_FILE_NOT_SUPPORTED);
+    } finally {
+      uiImage?.dispose();
+      pdfImage?.dispose();
+      await doc?.dispose();
+    }
+
+    if (prepared == null) {
+      return PrinterStatus(errorCode: ErrorCode.ERROR_UNSUPPORTED_MEDIA);
+    }
+
+    final preparedImage = prepared;
+    return _executeNativePrintSession(
+      info,
+      config: config,
+      action: (session) => session.printImage(
+        preparedImage.rgbaPixels,
+        preparedImage.width,
+        preparedImage.height,
+        config.settings,
       ),
     );
   }

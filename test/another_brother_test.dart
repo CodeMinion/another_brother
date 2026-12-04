@@ -1471,6 +1471,42 @@ trailer
       expect(await printer.getPdfFilePages(nonPdfPath), equals(0));
     });
 
+    test('printPdfFile validates file path, page number, and unsupported files', () async {
+      final printer = Printer();
+      await printer.setPrinterInfo(
+        PrinterInfo(
+          printerModel: Model.QL_1110NWB,
+          port: Port.NET,
+          ipAddress: '127.0.0.1',
+          labelNameIndex: QL1100.ordinalFromID(QL1100.W103.getId()),
+        ),
+      );
+
+      final emptyStatus = await printer.printPdfFile('', 1);
+      expect(emptyStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
+
+      final missingStatus = await printer.printPdfFile(
+        '${tempDir.path}/does_not_exist.pdf',
+        1,
+      );
+      expect(missingStatus.errorCode, equals(ErrorCode.ERROR_FILE_NOT_FOUND));
+
+      final nonPdfPath = '${tempDir.path}/invalid_for_print.txt';
+      await File(nonPdfPath).writeAsString('not a valid pdf');
+
+      final invalidPageStatus = await printer.printPdfFile(nonPdfPath, 0);
+      expect(
+        invalidPageStatus.errorCode,
+        equals(ErrorCode.ERROR_FILE_NOT_SUPPORTED),
+      );
+
+      final corruptPdfStatus = await printer.printPdfFile(nonPdfPath, 1);
+      expect(
+        corruptPdfStatus.errorCode,
+        equals(ErrorCode.ERROR_FILE_NOT_SUPPORTED),
+      );
+    });
+
     test('Linux/Web conditional adapters and delegates export and instantiate cleanly', () {
       final btDiscovery = LinuxBluetoothDiscoveryService();
       final bleDiscovery = LinuxBleDiscoveryService();

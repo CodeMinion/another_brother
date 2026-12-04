@@ -11,6 +11,8 @@ import 'package:another_brother/type_b_printer.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'pdf_print_page.dart';
+
 void main() {
   runApp(MyApp());
 }
@@ -51,6 +53,7 @@ class MyApp extends StatelessWidget {
           WifiPrintPage(title: 'PJ-773 WiFi Sample'),
           BleRjCustomPaperPrintPage(title: 'RJ-4250WB Bin Sample'),
           TypeBbluetoothPrintPage(title: 'RJ-3035B BT Sample'),
+          PdfPrintPage(title: 'QL-1110NWB PDF Sample'),
           WifiPrinterListPage(title: "Sample WiFi List"),
         ],
       ),

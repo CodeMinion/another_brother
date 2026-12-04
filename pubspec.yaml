@@ -23,6 +23,7 @@ dependencies:
   universal_platform: ^1.0.0+1
 
   another_brother_native: ^0.0.3
+  pdfrx: ^3.2.0
 
 
 dev_dependencies:
