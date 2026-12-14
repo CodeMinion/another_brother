@@ -165,3 +165,6 @@
 
 ## 3.0.4
 - Adds back printPdfFile support.
+
+## 3.0.5
+- Depends on `another_brother_native` ^0.0.4 so Wi-Fi TCP disconnect no longer throws `StreamSink is bound to a stream` after print. Publish native 0.0.4 on pub.dev first.
