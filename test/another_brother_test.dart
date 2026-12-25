@@ -1553,14 +1553,14 @@ trailer
     });
 
     test(
-      'Android discovery adapters and transport delegates use bluetooth_classic, permission_handler, and flutter_android_usb_bulk_transfer plugins',
+      'Android discovery adapters and transport delegates use flutter_classic_bluetooth, permission_handler, and flutter_android_usb_bulk_transfer plugins',
       () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
         const btClassicChannel = MethodChannel(
-          'com.matteogassend/bluetooth_classic',
+          'flutter_classic_bluetooth/methods',
         );
         const permissionChannel = MethodChannel(
           'flutter.baseflow.com/permissions/methods',
@@ -1590,23 +1590,33 @@ trailer
           MethodCall call,
         ) async {
           switch (call.method) {
-            case 'getDevices':
+            case 'getPairedDevices':
               return <Map<String, Object?>>[
                 <String, Object?>{
                   'address': '00:80:77:11:10:AA',
                   'name': 'QL-1110NWB',
+                  'bondState': 'bonded',
+                  'type': 'classic',
+                  'uuids': <String>[],
                 },
               ];
             case 'startDiscovery':
             case 'stopDiscovery':
+              return null;
             case 'connect':
+              final args = call.arguments as Map<Object?, Object?>;
+              return <String, Object?>{
+                'id': 1,
+                'address': args['address'],
+              };
+            case 'write':
+              final args = call.arguments as Map<Object?, Object?>;
+              writtenRfcommChunks.add(args['data'] as Uint8List);
+              return null;
             case 'disconnect':
-              return true;
-            case 'writeBytes':
-              writtenRfcommChunks.add(call.arguments as Uint8List);
-              return true;
+              return null;
           }
-          return true;
+          return null;
         });
 
         messenger.setMockMethodCallHandler(usbBulkChannel, (
@@ -1648,7 +1658,7 @@ trailer
           messenger.setMockMethodCallHandler(usbBulkChannel, null);
         });
 
-        // 1. Verify Android Bluetooth Classic discovery requests permissions via permission_handler and queries bluetooth_classic
+        // 1. Verify Android Bluetooth Classic discovery requests permissions via permission_handler and queries flutter_classic_bluetooth
         final btDevices = await AndroidBluetoothDiscoveryService()
             .discover(timeout: const Duration(milliseconds: 200))
             .toList();
@@ -1669,7 +1679,7 @@ trailer
         expect(usbDevices.single.identifier, '/dev/bus/usb/001/002');
         expect(usbDevices.single.portType, native.PrinterPortType.usb);
 
-        // 3. Verify Android RFCOMM delegate via bluetooth_classic (including multiple open/close cycles)
+        // 3. Verify Android RFCOMM delegate via flutter_classic_bluetooth (including multiple open/close cycles)
         for (int cycle = 0; cycle < 2; cycle++) {
           final rfcommDelegate = AndroidRfcommEndpointDelegate.fromDiscovered(
             btDevices.single,

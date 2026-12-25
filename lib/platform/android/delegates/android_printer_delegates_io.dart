@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:another_brother_native/brother_printer.dart';
-import 'package:bluetooth_classic/bluetooth_classic.dart';
+import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_android_usb_bulk_transfer/flutter_android_usb_bulk_transfer.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -146,10 +146,20 @@ class AndroidBleGattDeviceDelegate extends BleGattDeviceDelegate {
     // only expose the `write` property (`writeWithoutResponse == false`).
     final useWithoutResponse =
         withoutResponse && wc.properties.writeWithoutResponse;
-    await wc.write(
-      chunk,
-      withoutResponse: useWithoutResponse,
-    );
+
+    final currentMtu = _device?.mtuNow ?? _negotiatedMtu;
+    if (currentMtu > 0) {
+      _negotiatedMtu = currentMtu;
+    }
+    final maxSlice = negotiatedPayloadMtu;
+    for (int offset = 0; offset < chunk.length; offset += maxSlice) {
+      final end =
+          (offset + maxSlice < chunk.length) ? offset + maxSlice : chunk.length;
+      await wc.write(
+        Uint8List.sublistView(chunk, offset, end),
+        withoutResponse: useWithoutResponse,
+      );
+    }
   }
 
   @override
@@ -188,26 +198,22 @@ class AndroidBleGattDeviceDelegate extends BleGattDeviceDelegate {
 }
 
 /// Android Bluetooth Classic RFCOMM Stream Endpoint Delegate powered by
-/// `package:bluetooth_classic` and `package:permission_handler`.
+/// `package:flutter_classic_bluetooth` and `package:permission_handler`.
 ///
 /// Mirrors `com.brother.ptouch.sdk.connection.BluetoothConnection` (`extracted/classes.jar`):
 /// - Connects to Brother's Serial Port Profile (SPP) UUID
-///   `00001101-0000-1000-8000-00805f9b34fb` (`MY_UUID`)
-/// - Writes outgoing command and raster data via `BluetoothClassic.writeBytes`
-/// - Streams incoming 32-byte Brother status packets via `BluetoothClassic.onDeviceDataReceived`.
+///   `00001101-0000-1000-8000-00805f9b34fb` (`MY_UUID` / `BtcUuid.spp`) via `FlutterClassicBluetooth.connect`
+/// - Writes outgoing command and raster data via `BtcConnection.output.add` + `allSent`
+/// - Streams incoming 32-byte Brother status packets via `BtcConnection.input`.
 class AndroidRfcommEndpointDelegate implements StreamEndpointDelegate {
   static const String sppUuid = '00001101-0000-1000-8000-00805f9b34fb';
 
-  /// Cached broadcast stream wrapping `BluetoothClassic.onDeviceDataReceived()`,
-  /// because `package:bluetooth_classic` uses a single-subscription
-  /// `StreamController` on a global singleton `BluetoothClassicPlatform.instance`.
-  static Stream<Uint8List>? _sharedDataBroadcastStream;
-
   final String macAddress;
   final String? deviceName;
-  final BluetoothClassic _bluetoothClassic;
+  final FlutterClassicBluetooth _classicBluetooth;
   final int activeChannel = 1;
 
+  BtcConnection? _connection;
   bool _isOpen = false;
   StreamSubscription<Uint8List>? _dataSub;
   final StreamController<Uint8List> _inputController =
@@ -216,23 +222,18 @@ class AndroidRfcommEndpointDelegate implements StreamEndpointDelegate {
   AndroidRfcommEndpointDelegate({
     required this.macAddress,
     this.deviceName,
-    BluetoothClassic? bluetoothClassic,
-  }) : _bluetoothClassic = bluetoothClassic ?? BluetoothClassic();
+    FlutterClassicBluetooth? classicBluetooth,
+  }) : _classicBluetooth = classicBluetooth ?? FlutterClassicBluetooth();
 
   factory AndroidRfcommEndpointDelegate.fromDiscovered(
     DiscoveredPrinter printer, {
-    BluetoothClassic? bluetoothClassic,
+    FlutterClassicBluetooth? classicBluetooth,
   }) {
     return AndroidRfcommEndpointDelegate(
-      macAddress: printer.identifier,
+      macAddress: printer.identifier.replaceAll('-', ':').toUpperCase(),
       deviceName: printer.modelName,
-      bluetoothClassic: bluetoothClassic,
+      classicBluetooth: classicBluetooth,
     );
-  }
-
-  Stream<Uint8List> _getDataBroadcastStream() {
-    return _sharedDataBroadcastStream ??=
-        _bluetoothClassic.onDeviceDataReceived().asBroadcastStream();
   }
 
   @override
@@ -246,40 +247,54 @@ class AndroidRfcommEndpointDelegate implements StreamEndpointDelegate {
     // opening an RFCOMM socket (Android Bluetooth Guide recommends always
     // calling cancelDiscovery() before BluetoothSocket.connect()).
     try {
-      await _bluetoothClassic.stopScan();
+      await _classicBluetooth.stopDiscovery();
     } catch (_) {}
 
-    // Subscribe to the shared broadcast stream BEFORE calling connect() so no
-    // early bytes from the printer are missed and the underlying EventChannel
-    // is active.
-    await _dataSub?.cancel();
-    _dataSub = _getDataBroadcastStream().listen((Uint8List data) {
-      if (data.isNotEmpty) {
-        _inputController.add(Uint8List.fromList(data));
-      }
-    });
-
-    try {
-      final connected = await _bluetoothClassic.connect(macAddress, sppUuid);
-      if (!connected) {
-        await _dataSub?.cancel();
-        _dataSub = null;
-        throw StateError(
-          'Failed to connect Android Bluetooth Classic RFCOMM ($sppUuid) to $macAddress',
+    // Retry up to 3 times with short backoff so back-to-back print jobs
+    // succeed even while Android's RFCOMM stack finishes socket teardown.
+    BtcConnection? conn;
+    Object? lastError;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      try {
+        conn = await _classicBluetooth.connect(
+          address: macAddress,
+          uuid: sppUuid,
         );
+        break;
+      } catch (e) {
+        lastError = e;
+        if (attempt < 2) {
+          await Future<void>.delayed(
+            Duration(milliseconds: 350 * (attempt + 1)),
+          );
+        }
       }
-    } catch (e) {
-      await _dataSub?.cancel();
-      _dataSub = null;
-      rethrow;
     }
+    if (conn == null) {
+      throw StateError(
+        'Failed to connect Android Bluetooth Classic RFCOMM ($sppUuid) to $macAddress'
+        '${lastError != null ? ": $lastError" : ""}',
+      );
+    }
+    _connection = conn;
+
+    await _dataSub?.cancel();
+    _dataSub = conn.input.listen(
+      (Uint8List data) {
+        if (data.isNotEmpty) {
+          _inputController.add(Uint8List.fromList(data));
+        }
+      },
+      onError: (_) {},
+    );
 
     _isOpen = true;
   }
 
   @override
   Future<void> writeBytes(Uint8List bytes) async {
-    if (!_isOpen) {
+    final conn = _connection;
+    if (!_isOpen || conn == null) {
       throw StateError(
         'Android Bluetooth RFCOMM connection to $macAddress is not open',
       );
@@ -294,14 +309,8 @@ class AndroidRfcommEndpointDelegate implements StreamEndpointDelegate {
       final end = (offset + maxChunk < bytes.length)
           ? offset + maxChunk
           : bytes.length;
-      final ok = await _bluetoothClassic.writeBytes(
-        Uint8List.sublistView(bytes, offset, end),
-      );
-      if (!ok) {
-        throw StateError(
-          'Android Bluetooth RFCOMM writeBytes failed to $macAddress',
-        );
-      }
+      await conn.output.add(Uint8List.sublistView(bytes, offset, end));
+      await conn.output.allSent;
       if (end < bytes.length) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
@@ -317,10 +326,20 @@ class AndroidRfcommEndpointDelegate implements StreamEndpointDelegate {
     _isOpen = false;
     await _dataSub?.cancel();
     _dataSub = null;
-    if (wasOpen) {
+    final conn = _connection;
+    _connection = null;
+    if (wasOpen && conn != null) {
       try {
-        await _bluetoothClassic.disconnect();
+        await conn.finish();
+      } catch (_) {
+        try {
+          await conn.close();
+        } catch (_) {}
+      }
+      try {
+        conn.dispose();
       } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 150));
     }
   }
 }
@@ -456,4 +475,3 @@ class AndroidUsbDeviceDelegate implements UsbBulkDeviceDelegate {
     } catch (_) {}
   }
 }
-

@@ -1,10 +1,9 @@
 import 'dart:async';
 
 import 'package:another_brother_native/brother_printer.dart';
-import 'package:bluetooth_classic/bluetooth_classic.dart';
-import 'package:bluetooth_classic/models/device.dart' as bt_classic;
 import 'package:flutter_android_usb_bulk_transfer/flutter_android_usb_bulk_transfer.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
@@ -26,29 +25,18 @@ Future<void> requestAndroidBluetoothPermissions() async {
 }
 
 /// Android Bluetooth Classic (RFCOMM / SPP) Discovery Service powered by
-/// `package:bluetooth_classic` and `package:permission_handler`.
+/// `package:flutter_classic_bluetooth` and `package:permission_handler`.
 ///
 /// Mirrors `com.brother.ptouch.sdk.connection.BluetoothConnection.getPrinterDevice()`
 /// (`extracted/classes.jar`) by requesting Android Bluetooth permissions via
 /// `permission_handler` and querying bonded/paired devices
-/// (`BluetoothClassic.getPairedDevices()`) as well as listening to
-/// `onDeviceDiscovered()` during an active scan.
+/// (`FlutterClassicBluetooth.getPairedDevices()`) as well as listening to
+/// `discoveryResults` during an active scan.
 class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
-  final BluetoothClassic _bluetoothClassic;
+  final FlutterClassicBluetooth _classicBluetooth;
 
-  /// Cached broadcast stream wrapping `BluetoothClassic.onDeviceDiscovered()`,
-  /// because `package:bluetooth_classic` uses a single-subscription
-  /// `StreamController` on a global singleton `BluetoothClassicPlatform.instance`.
-  static Stream<bt_classic.Device>? _sharedDiscoveryBroadcastStream;
-
-  AndroidBluetoothDiscoveryService({BluetoothClassic? bluetoothClassic})
-    : _bluetoothClassic = bluetoothClassic ?? BluetoothClassic();
-
-  Stream<bt_classic.Device> _getDiscoveryBroadcastStream() {
-    return _sharedDiscoveryBroadcastStream ??= _bluetoothClassic
-        .onDeviceDiscovered()
-        .asBroadcastStream();
-  }
+  AndroidBluetoothDiscoveryService({FlutterClassicBluetooth? classicBluetooth})
+      : _classicBluetooth = classicBluetooth ?? FlutterClassicBluetooth();
 
   @override
   Stream<DiscoveredPrinter> discover({
@@ -58,20 +46,21 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
 
     await requestAndroidBluetoothPermissions();
 
-    // 1. Yield paired/bonded Bluetooth Classic devices immediately
+    // 1. Yield paired/bonded Bluetooth Classic devices immediately via flutter_classic_bluetooth
     try {
-      final paired = await _bluetoothClassic.getPairedDevices();
-      for (final bt_classic.Device device in paired) {
-        final mac = device.address.trim().toUpperCase();
+      final paired = await _classicBluetooth.getPairedDevices();
+      for (final BtcDevice device in paired) {
+        final mac = device.address.trim().replaceAll('-', ':').toUpperCase();
         if (mac.isEmpty || !seenMacs.add(mac)) continue;
-        final name = (device.name ?? '').trim();
+        final name = (device.name ?? device.alias ?? '').trim();
         yield DiscoveredPrinter(
           modelName: name.isNotEmpty ? name : 'Bluetooth Printer ($mac)',
           identifier: mac,
           portType: PrinterPortType.bluetoothClassic,
           metadata: <String, dynamic>{
             'macAddress': mac,
-            'bonded': true,
+            'bonded': device.bondState == BtcBondState.bonded,
+            if (device.rssi != null) 'rssi': device.rssi,
             'platform': 'android',
           },
         );
@@ -80,21 +69,14 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
       // Ignore if Bluetooth adapter is disabled or unavailable.
     }
 
-    // Matching com.brother.ptouch.sdk.connection.BluetoothConnection.getPrinterDevice():
-    // if paired/bonded Bluetooth Classic devices are already available, return them
-    // immediately without running an active radio discovery scan right before connecting.
-    if (seenMacs.isNotEmpty) {
-      return;
-    }
-
-    // 2. Fallback: run a short discovery scan if no paired devices were returned
-    StreamSubscription<bt_classic.Device>? sub;
+    // 2. Also run a short discovery scan for nearby unpaired printers
+    StreamSubscription<BtcDevice>? sub;
     final discoveredQueue = <DiscoveredPrinter>[];
     try {
-      sub = _getDiscoveryBroadcastStream().listen((bt_classic.Device device) {
-        final mac = device.address.trim().toUpperCase();
+      sub = _classicBluetooth.discoveryResults.listen((BtcDevice device) {
+        final mac = device.address.trim().replaceAll('-', ':').toUpperCase();
         if (mac.isEmpty || !seenMacs.add(mac)) return;
-        final name = (device.name ?? '').trim();
+        final name = (device.name ?? device.alias ?? '').trim();
         discoveredQueue.add(
           DiscoveredPrinter(
             modelName: name.isNotEmpty ? name : 'Bluetooth Printer ($mac)',
@@ -102,21 +84,22 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
             portType: PrinterPortType.bluetoothClassic,
             metadata: <String, dynamic>{
               'macAddress': mac,
-              'bonded': false,
+              'bonded': device.bondState == BtcBondState.bonded,
+              if (device.rssi != null) 'rssi': device.rssi,
               'platform': 'android',
             },
           ),
         );
       });
 
-      await _bluetoothClassic.startScan();
+      await _classicBluetooth.startDiscovery();
       final waitMs = timeout.inMilliseconds.clamp(200, 3000);
       await Future<void>.delayed(Duration(milliseconds: waitMs));
     } catch (_) {
       // Ignore scan errors if discovery is unsupported.
     } finally {
       try {
-        await _bluetoothClassic.stopScan();
+        await _classicBluetooth.stopDiscovery();
       } catch (_) {}
       await sub?.cancel();
     }
@@ -169,9 +152,8 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 
       final id = cleanMac.isNotEmpty ? cleanMac : cleanName;
       final dedupKey = cleanName.isNotEmpty ? cleanName : id;
-      final displayName = cleanName.isNotEmpty
-          ? cleanName
-          : 'Brother BLE Printer ($id)';
+      final displayName =
+          cleanName.isNotEmpty ? cleanName : 'Brother BLE Printer ($id)';
 
       foundByKey[dedupKey] = DiscoveredPrinter(
         modelName: displayName,
@@ -188,7 +170,8 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 
     // 1. Check already-connected system BLE devices advertising Brother's service
     try {
-      final sysDevs = await FlutterBluePlus.systemDevices(<Guid>[targetGuid]);
+      final sysDevs =
+          await FlutterBluePlus.systemDevices(<Guid>[targetGuid]);
       for (final dev in sysDevs) {
         final name = dev.advName.isNotEmpty ? dev.advName : dev.platformName;
         if (_isBrotherBleName(name)) {
@@ -246,19 +229,15 @@ class AndroidBleDiscoveryService implements PrinterDiscoveryService {
 }
 
 /// Android Wi-Fi / Network Printer Discovery Service extending cross-platform
-/// [WifiDiscoveryService] with `/proc/net/arp` neighbor harvesting.
-///
-/// SNMP sweep / hints / no-route handling live in `another_brother_native`
-/// `WifiDiscoveryService` (0.0.3+).
+/// [WifiDiscoveryService] (pure-Dart SNMPv1 UDP port 161 broadcast & `/24` LAN
+/// unicast sweep) with `/proc/net/arp` neighbor harvesting.
 class AndroidWifiDiscoveryService extends WifiDiscoveryService {
   @override
   Future<
-    ({
-      List<InternetAddress> primaryTargets,
-      List<InternetAddress> subnetSweepTargets,
-    })
-  >
-  collectSnmpTargets() async {
+      ({
+        List<InternetAddress> primaryTargets,
+        List<InternetAddress> subnetSweepTargets,
+      })> collectSnmpTargets() async {
     final base = await super.collectSnmpTargets();
     final primary = <String, InternetAddress>{
       for (final addr in base.primaryTargets) addr.address: addr,
@@ -302,7 +281,7 @@ class AndroidUsbDiscoveryService implements PrinterDiscoveryService {
   final FlutterAndroidUsbBulkTransfer _usbBulk;
 
   AndroidUsbDiscoveryService({FlutterAndroidUsbBulkTransfer? usbBulk})
-    : _usbBulk = usbBulk ?? FlutterAndroidUsbBulkTransfer();
+      : _usbBulk = usbBulk ?? FlutterAndroidUsbBulkTransfer();
 
   @override
   Stream<DiscoveredPrinter> discover({

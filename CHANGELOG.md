@@ -168,3 +168,6 @@
 
 ## 3.0.5
 - Fixes TCP disconnect StreamSink bound during flush.
+
+## 3.0.6
+- Updated bluetooth support on Android by switching from bluetooth_classic package to flutter_classic_bluetooth.

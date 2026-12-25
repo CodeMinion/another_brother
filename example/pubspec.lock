@@ -7,15 +7,15 @@ packages:
       path: ".."
       relative: true
     source: path
-    version: "3.0.3"
+    version: "3.0.6"
   another_brother_native:
     dependency: transitive
     description:
       name: another_brother_native
-      sha256: "73ed6540dd9ebb6e1cc97701385f9c344de73a1dd5d333ae737f78f0e68f1d20"
+      sha256: "6c31b00a65972ce8575aec99f9d9bdb125b56e63b19c717b85df36add8c2535d"
       url: "https://pub.dev"
     source: hosted
-    version: "0.0.3"
+    version: "0.0.4"
   archive:
     dependency: transitive
     description:
@@ -40,14 +40,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.13.1"
-  bluetooth_classic:
-    dependency: transitive
-    description:
-      name: bluetooth_classic
-      sha256: c92e10fb8f8114a19603c48b02ddfda448b41d6a9cf79eb192f82c6ed3bc0df5
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.0.4"
   bluez:
     dependency: transitive
     description:
